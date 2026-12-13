@@ -1,0 +1,313 @@
+import React from 'react';
+import { Trophy, RotateCcw, Home, Heart, ArrowRight, Swords, Scale } from 'lucide-react';
+import { GAME_CONFIG, type BossProfile } from '../shared/gameData';
+import type { MatchEndReason } from '../utils/firebaseMultiplayer';
+import { WrongQuestionsReviewPanel, type MissedQuestionReview } from './PunishmentStage';
+
+export interface MultiplayerMatchSummary {
+  roomCode: string;
+  outcome: 'WIN' | 'LOSS' | 'TIE';
+  endReason: MatchEndReason;
+  totalQuestions: number;
+  myName: string;
+  myAvatar: string;
+  myAvatarClass?: string;
+  myHearts: number;
+  myCorrect: number;
+  oppName: string;
+  oppAvatar: string;
+  oppAvatarClass?: string;
+  oppHearts: number;
+  oppCorrect: number;
+  wrongReviews?: MissedQuestionReview[];
+  onBackToMultiplayerLobby: () => void;
+}
+
+interface MatchSummaryViewProps {
+  boss?: BossProfile;
+  nextBoss?: BossProfile | null;
+  protagonistName?: string;
+  protagonistAvatar?: string;
+  protagonistAvatarClass?: string;
+  teacherAvatar?: string;
+  teacherAvatarClass?: string;
+  teacherClearLine?: string;
+  correctCount?: number;
+  totalQuestions?: number;
+  maxStreak?: number;
+  heartsRemaining?: number;
+  maxHearts?: number;
+  newlyUnlockedNextStage?: boolean;
+  wrongReviews?: MissedQuestionReview[];
+  onChallengeNextStage?: () => void;
+  onRematch?: () => void;
+  onBackToLobby?: () => void;
+  multiplayerSummary?: MultiplayerMatchSummary;
+}
+
+export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
+  boss,
+  nextBoss = null,
+  protagonistName = '',
+  protagonistAvatar = '',
+  protagonistAvatarClass = 'object-top',
+  teacherAvatar = '',
+  teacherAvatarClass = 'object-top',
+  teacherClearLine = '',
+  correctCount = 0,
+  totalQuestions = GAME_CONFIG.QUESTIONS_PER_MATCH,
+  maxStreak = 0,
+  heartsRemaining = 0,
+  maxHearts = GAME_CONFIG.INITIAL_HEARTS,
+  newlyUnlockedNextStage = false,
+  wrongReviews = [],
+  onChallengeNextStage,
+  onRematch,
+  onBackToLobby,
+  multiplayerSummary,
+}) => {
+  if (multiplayerSummary) {
+    const mp = multiplayerSummary;
+    const isBothTen =
+      mp.outcome === 'TIE' &&
+      mp.myCorrect === mp.totalQuestions &&
+      mp.oppCorrect === mp.totalQuestions;
+    const titleText =
+      mp.outcome === 'TIE'
+        ? isBothTen
+          ? '十題全數答對 · 雙方平手！'
+          : '10 題作答結束 · 雙方平手！'
+        : mp.outcome === 'WIN'
+          ? '1v1 連線對決勝利！'
+          : '1v1 連線對決落敗';
+
+    const subtitleText =
+      mp.outcome === 'TIE'
+        ? '雙方勢均力敵，均保有平手榮譽且無人受罰！'
+        : mp.endReason === 'FORFEIT'
+          ? mp.outcome === 'WIN'
+            ? '對手提前撤退，由你獲勝！'
+            : '你提前撤退結束了本場對決。'
+          : mp.endReason === 'HEARTS_DEPLETED'
+            ? mp.outcome === 'WIN'
+              ? '對手的愛心率先歸零，懲罰執行完成！'
+              : '你的愛心率先歸零，已完成懲罰結算。'
+            : mp.outcome === 'WIN'
+              ? '雙方皆完成 10 題且保有愛心，你的答對題數領先獲勝！'
+              : '雙方皆完成 10 題且保有愛心，對手答對題數略高一籌。';
+
+    const borderCls =
+      mp.outcome === 'WIN'
+        ? 'border-emerald-500/45'
+        : mp.outcome === 'TIE'
+          ? 'border-amber-400/45'
+          : 'border-rose-500/45';
+
+    return (
+      <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
+        <div
+          className={`overflow-hidden rounded-2xl border ${borderCls} bg-[#162038] p-6 text-center shadow-2xl sm:p-8`}
+        >
+          <div
+            className={`mx-auto flex h-16 w-16 items-center justify-center rounded-2xl ${
+              mp.outcome === 'WIN'
+                ? 'bg-emerald-400/15 text-emerald-400'
+                : mp.outcome === 'TIE'
+                  ? 'bg-amber-400/15 text-amber-300'
+                  : 'bg-rose-500/15 text-rose-300'
+            }`}
+          >
+            {mp.outcome === 'WIN' ? (
+              <Trophy className="h-8 w-8" />
+            ) : mp.outcome === 'TIE' ? (
+              <Scale className="h-8 w-8" />
+            ) : (
+              <span className="text-3xl leading-none" role="img" aria-label="落敗水蜜桃">
+                🍑
+              </span>
+            )}
+          </div>
+
+          <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+            <Swords className="h-3.5 w-3.5" />
+            <span>
+              1v1 真人連線 · 房號 #{mp.roomCode} · 共 {mp.totalQuestions} 題
+            </span>
+          </p>
+          <h2 className="mt-1 text-3xl font-black text-white">{titleText}</h2>
+          <p className="mt-2 text-sm text-slate-300">{subtitleText}</p>
+
+          <div className="mt-6 grid grid-cols-2 gap-4">
+            <div
+              className={`rounded-xl border p-4 ${
+                mp.outcome === 'WIN'
+                  ? 'border-emerald-400/60 bg-emerald-500/10'
+                  : mp.outcome === 'TIE'
+                    ? 'border-amber-400/50 bg-amber-400/10'
+                    : 'border-rose-500/50 bg-rose-950/25'
+              }`}
+            >
+              <img
+                src={mp.myAvatar}
+                alt={mp.myName}
+                referrerPolicy="no-referrer"
+                className={`mx-auto h-28 w-[84px] rounded-xl object-cover ${mp.myAvatarClass || 'object-top'}`}
+              />
+              <div className="mt-2 font-bold text-white">{mp.myName}（你）</div>
+              <div className="mt-1 font-mono-num text-xl font-black text-emerald-300">
+                答對 {mp.myCorrect} / {mp.totalQuestions} 題
+              </div>
+              <div className="mt-1 flex items-center justify-center gap-1 text-xs font-bold text-rose-300">
+                <Heart className="h-3.5 w-3.5 fill-rose-500 text-rose-400" />
+                <span className="font-mono-num">
+                  剩餘 {mp.myHearts}/{GAME_CONFIG.INITIAL_HEARTS} 心
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-700 bg-[#0E1629] p-4">
+              <img
+                src={mp.oppAvatar}
+                alt={mp.oppName}
+                referrerPolicy="no-referrer"
+                className={`mx-auto h-28 w-[84px] rounded-xl object-cover ${mp.oppAvatarClass || 'object-top'}`}
+              />
+              <div className="mt-2 font-bold text-white">{mp.oppName}（對手）</div>
+              <div className="mt-1 font-mono-num text-xl font-black text-sky-300">
+                答對 {mp.oppCorrect} / {mp.totalQuestions} 題
+              </div>
+              <div className="mt-1 flex items-center justify-center gap-1 text-xs font-bold text-rose-300">
+                <Heart className="h-3.5 w-3.5 fill-rose-500 text-rose-400" />
+                <span className="font-mono-num">
+                  剩餘 {mp.oppHearts}/{GAME_CONFIG.INITIAL_HEARTS} 心
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={mp.onBackToMultiplayerLobby}
+            className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3.5 text-sm font-black text-slate-950 transition-colors hover:bg-amber-300"
+          >
+            <Home className="h-4 w-4" />
+            <span>返回連線對戰大廳</span>
+          </button>
+        </div>
+
+        <WrongQuestionsReviewPanel
+          reviews={mp.wrongReviews ?? []}
+          title="本場你的錯題與詳解檢視"
+          showPerfectNote
+        />
+      </div>
+    );
+  }
+
+  if (!boss) return null;
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
+      <div className="overflow-hidden rounded-2xl border border-emerald-500/40 bg-[#162038] p-6 text-center shadow-2xl sm:p-8">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-400/15 text-emerald-400">
+          <Trophy className="h-8 w-8" />
+        </div>
+
+        <p className="mt-4 text-xs font-semibold text-emerald-300">
+          第 {boss.stageNumber} 關 · {boss.city} · {totalQuestions} 題全數作答完成
+        </p>
+
+        <h2 className="mt-1 text-3xl font-black text-white">
+          {boss.stageNumber === GAME_CONFIG.STAGE_COUNT
+            ? `全 ${GAME_CONFIG.STAGE_COUNT} 關數學殿堂與鏡像終極試煉制霸！`
+            : `第 ${boss.stageNumber} 關通關成功！`}
+        </h2>
+
+        {newlyUnlockedNextStage && nextBoss && (
+          <div className="mt-4 rounded-xl border border-amber-400/45 bg-amber-400/10 px-4 py-2.5 text-sm font-bold text-amber-200">
+            已成功解鎖第 {nextBoss.stageNumber} 關「{nextBoss.name}」（每題限時{' '}
+            {Math.round(nextBoss.questionTimeMs / 1000)} 秒
+            {nextBoss.stageMechanicLabel ? ` · ${nextBoss.stageMechanicLabel}` : ''}）！
+          </div>
+        )}
+
+        <div className="mt-6 grid grid-cols-2 gap-4">
+          <div className="rounded-xl border border-emerald-400/60 bg-emerald-500/10 p-4">
+            <img
+              src={protagonistAvatar}
+              alt={protagonistName}
+              referrerPolicy="no-referrer"
+              className={`mx-auto h-28 w-[84px] rounded-xl object-cover ${protagonistAvatarClass}`}
+            />
+            <div className="mt-2 font-bold text-white">{protagonistName}</div>
+            <div className="mt-1 font-mono-num text-xl font-black text-emerald-300">
+              答對 {correctCount} / {totalQuestions} 題
+            </div>
+            <div className="mt-1 flex items-center justify-center gap-1 text-xs font-bold text-rose-300">
+              <Heart className="h-3.5 w-3.5 fill-rose-500 text-rose-400" />
+              <span className="font-mono-num">
+                剩餘 {heartsRemaining}/{maxHearts} 顆愛心
+              </span>
+            </div>
+            <div className="mt-1 font-mono-num text-xs text-slate-300">
+              最高 {maxStreak} 連對
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-xl border border-slate-700 bg-[#0E1629] p-4">
+            <div>
+              <img
+                src={teacherAvatar}
+                alt={boss.name}
+                referrerPolicy="no-referrer"
+                className={`mx-auto h-28 w-[84px] rounded-xl object-cover ${teacherAvatarClass}`}
+              />
+              <div className="mt-2 font-bold text-white">{boss.name}</div>
+              <div className="text-xs text-slate-400">{boss.title}</div>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">{teacherClearLine}</p>
+          </div>
+        </div>
+
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+          {nextBoss && onChallengeNextStage && (
+            <button
+              type="button"
+              onClick={onChallengeNextStage}
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-400 px-5 py-3 text-sm font-black text-slate-950 transition-colors hover:bg-emerald-300"
+            >
+              <span>挑戰第 {nextBoss.stageNumber} 關</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          )}
+          {onRematch && (
+            <button
+              type="button"
+              onClick={onRematch}
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3 text-sm font-black text-slate-950 transition-colors hover:bg-amber-300"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>重刷本關</span>
+            </button>
+          )}
+          {onBackToLobby && (
+            <button
+              type="button"
+              onClick={onBackToLobby}
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-5 py-3 text-sm font-bold text-slate-200 transition-colors hover:bg-slate-700"
+            >
+              <Home className="h-4 w-4" />
+              <span>返回大廳</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <WrongQuestionsReviewPanel
+        reviews={wrongReviews}
+        title="本場答錯題目與詳解檢視"
+        showPerfectNote
+      />
+    </div>
+  );
+};

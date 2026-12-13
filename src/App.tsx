@@ -1,0 +1,2645 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  GraduationCap,
+  Heart,
+  History,
+  Lock,
+  LogOut,
+  RotateCcw,
+  Sparkles,
+  Swords,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  BOSS_PROFILES,
+  GALLERY_BOSS_PROFILES,
+  GAME_CONFIG,
+  buildTriviaQuestionFromSync,
+  createShuffledQuestionDeck,
+  createTimeSeededRng,
+  formatQuestionExplanation,
+  getProtagonistAbility,
+  getProtagonistLobbyMonologue,
+  getProtagonistQuestionDurationMs,
+  getRolePunishPresets,
+  getShortBossBattleComment,
+  pickFairMatchQuestions,
+  resolveMirrorBossForMatch,
+  type BossProfile,
+  type BossRecordStats,
+  type ProtagonistPunishStatus,
+  type SettlementDetail,
+  type TriviaQuestion,
+} from './shared/gameData';
+import {
+  DEFAULT_PROTAGONIST,
+  PROTAGONIST_ROLES,
+  STAGE_BG_IMAGE,
+  getProtagonistById,
+} from './clientAssets';
+import {
+  getCustomCharacterTextsOnly,
+  loadAllAssetOverrides,
+  persistAllAssetOverrides,
+  resolveBossAssetsWithOverrides,
+  resolveCharacterTexts,
+  resolveProtagonistWithOverrides,
+  type AllAssetOverrides,
+  type CharacterTextConfig,
+  type GallerySlotKind,
+  type SlotOverride,
+} from './utils/customAssets';
+import {
+  QuizBattleArena,
+  type ArenaOpponent,
+  type ArenaProtagonist,
+  type ArenaTeacher,
+} from './components/QuizBattleArena';
+import { PunishmentStage, type MissedQuestionReview } from './components/PunishmentStage';
+import { MatchSummaryView } from './components/MatchSummaryView';
+import {
+  AllDefeatedGameOverView,
+  type DefeatingTeacherOption,
+} from './components/AllDefeatedGameOverView';
+import { RulesAndHostingGuide } from './components/RulesAndHostingGuide';
+import { PunishmentGallery } from './components/PunishmentGallery';
+import { PunishmentSummaryTable } from './components/PunishmentSummaryTable';
+import { MultiplayerLobbyView } from './components/MultiplayerLobbyView';
+import { StartAuthScreen } from './components/StartAuthScreen';
+import { AdminPortalModal } from './components/AdminPortalModal';
+import { SheetConfirmModal, type SheetConfirmRequest } from './components/SheetConfirmModal';
+import {
+  advanceNextOrFinalizeMatch,
+  completeMultiplayerPunishment,
+  deliverMultiplayerPunishStrike,
+  forfeitMultiplayerMatch,
+  getMultiplayerSessionUid,
+  removePresence,
+  resolveRoundIfDeadlinePassed,
+  startFirstQuestion,
+  submitMatchAnswer,
+  subscribeRoom,
+  triggerPlayerActiveAbility,
+  upsertPresence,
+  type MultiplayerRoom,
+} from './utils/firebaseMultiplayer';
+import {
+  type PlayerAccountRecord,
+  type SheetConnectionInfo,
+  type SheetMatchLogEntry,
+  type SheetMatchRecord,
+  ACTIVE_ACCOUNT_STORAGE_KEY,
+  LAST_USED_USERNAME_KEY,
+  computeAggregateStats,
+  computeHighestUnlockedStage,
+  fetchRemoteSheetPlayers,
+  loadLastSheetLink,
+  loadLocalAccounts,
+  mergePlayerLists,
+  saveLocalAccounts,
+  subscribeGoogleAuth,
+  syncMatchLogToRemoteSheet,
+  syncPlayerToRemoteSheet,
+} from './utils/googleSheetsSync';
+import { soundFX } from './utils/sound';
+
+type NavTab = 'BOSS' | 'MULTIPLAYER' | 'GALLERY' | 'RULES' | 'HISTORY';
+
+type MatchRecord = SheetMatchRecord;
+
+interface MathMatchState {
+  boss: BossProfile;
+  playerProtagonistId: string;
+  phase: 'COUNTDOWN' | 'QUESTION' | 'REVEAL' | 'PUNISHMENT' | 'SUMMARY';
+  questions: TriviaQuestion[];
+  questionIndex: number;
+  questionStartedAt: number;
+  questionDurationMs: number;
+  hearts: number;
+  maxHearts: number;
+  correctCount: number;
+  streak: number;
+  maxStreak: number;
+  answeredIndex: number | null;
+  activeSkillUsed: boolean;
+  shieldUsed: boolean;
+  healUsed: boolean;
+  eliminatedIndices: number[];
+  revealData: {
+    correctIndex: number;
+    explanation: string;
+    isCorrect: boolean;
+    wasTimeout: boolean;
+    shieldBlocked: boolean;
+    healedHeart: boolean;
+    triggeredImmediateFail: boolean;
+  } | null;
+  missedReview: MissedQuestionReview | null;
+  wrongReviews: MissedQuestionReview[];
+  settlementDetail: SettlementDetail | null;
+  punishHits: number;
+  punishLog: string[];
+  generatedTaunt: string;
+  newlyUnlockedNextStage: boolean;
+}
+
+const STORAGE_KEY = 'math_quiz_profile_v1';
+const QUESTION_DECK_STORAGE_KEY = 'math_quiz_question_deck_v1';
+
+interface SavedQuestionDeckState {
+  deck: string[];
+  recentIds: string[];
+}
+
+function hashStringSeed(input: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function loadSavedQuestionDeckState(): SavedQuestionDeckState {
+  try {
+    const raw = localStorage.getItem(QUESTION_DECK_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Partial<SavedQuestionDeckState>;
+        const deck = Array.isArray(obj.deck)
+          ? obj.deck.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          : [];
+        const recentIds = Array.isArray(obj.recentIds)
+          ? obj.recentIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          : [];
+        if (deck.length > 0) return { deck, recentIds };
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  const initial: SavedQuestionDeckState = {
+    deck: createShuffledQuestionDeck({ seedHint: Date.now() }),
+    recentIds: [],
+  };
+  try {
+    localStorage.setItem(QUESTION_DECK_STORAGE_KEY, JSON.stringify(initial));
+  } catch {
+    // Ignore storage write errors
+  }
+  return initial;
+}
+
+function deriveInitialClearedStageIds(account: PlayerAccountRecord | null): string[] {
+  if (!account) return [];
+  if (Array.isArray(account.clearedStageIds)) {
+    return account.clearedStageIds;
+  }
+  return BOSS_PROFILES.filter((b) => (account.bossStats?.[b.id]?.wins ?? 0) > 0).map((b) => b.id);
+}
+
+const DEFAULT_SOLO_HAND_LINES = [
+  '掌心清脆落下「啪！」一聲，提醒下題計算千萬別再大意！',
+  '老師力道十足地揮下，提醒你步驟一定要寫仔細！',
+  '又是一記響亮手掌拍擊，把算錯的地方牢牢記進腦海裡！',
+  '掌風呼嘯而過，粗心漏掉小數點或單位可是要付出代價的！',
+  '最後一掌乾淨俐落收尾，快點開下方的錯題詳解好好複習吧！',
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('BOSS');
+  const [localAccounts, setLocalAccounts] = useState<PlayerAccountRecord[]>(() =>
+    loadLocalAccounts(),
+  );
+
+  const [activeAccount, setActiveAccount] = useState<PlayerAccountRecord | null>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (!savedUser) return null;
+      const accounts = loadLocalAccounts();
+      return accounts.find((a) => a.username.toLowerCase() === savedUser) ?? null;
+    } catch {
+      return null;
+    }
+  });
+
+  const [selectedProtagonistId, setSelectedProtagonistId] = useState<string>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser);
+        if (found?.selectedProtagonistId) {
+          return getProtagonistById(found.selectedProtagonistId).id;
+        }
+      }
+    } catch {}
+    return DEFAULT_PROTAGONIST.id;
+  });
+
+  const [playerName, setPlayerName] = useState<string>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser);
+        if (found?.nickname?.trim()) return found.nickname.trim();
+        if (found?.username) return found.username;
+      }
+    } catch {}
+    return DEFAULT_PROTAGONIST.name;
+  });
+
+  const [bossStats, setBossStats] = useState<Record<string, BossRecordStats>>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser);
+        if (found?.bossStats) return found.bossStats;
+      }
+    } catch {}
+    return {};
+  });
+
+  const [clearedStageIds, setClearedStageIds] = useState<string[]>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser) ?? null;
+        return deriveInitialClearedStageIds(found);
+      }
+    } catch {}
+    return [];
+  });
+
+  const [protagonistPunishMap, setProtagonistPunishMap] = useState<
+    Record<string, ProtagonistPunishStatus>
+  >(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser);
+        if (found?.protagonistPunishMap) return found.protagonistPunishMap;
+      }
+    } catch {}
+    return {};
+  });
+
+  const [allDefeatedCount, setAllDefeatedCount] = useState<number>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser);
+        if (typeof found?.allDefeatedCount === 'number' && Number.isFinite(found.allDefeatedCount)) {
+          return Math.max(0, Math.round(found.allDefeatedCount));
+        }
+      }
+    } catch {}
+    return 0;
+  });
+
+  const [history, setHistory] = useState<MatchRecord[]>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser);
+        if (found?.history) return found.history;
+      }
+    } catch {}
+    return [];
+  });
+
+  const [showAllDefeatedScreen, setShowAllDefeatedScreen] = useState<boolean>(false);
+  const [lastDefeatingBossId, setLastDefeatingBossId] = useState<string>('boss_mai');
+  const [galleryUnlocked, setGalleryUnlocked] = useState<boolean>(false);
+  const [assetOverrides, setAssetOverrides] = useState<AllAssetOverrides>({});
+  const [muted, setMuted] = useState<boolean>(false);
+
+  // Admin portal & Google Sheet states
+  const [adminPortalOpen, setAdminPortalOpen] = useState<boolean>(false);
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [hasGoogleToken, setHasGoogleToken] = useState<boolean>(false);
+  const [sheetInfo, setSheetInfo] = useState<SheetConnectionInfo | null>(() => loadLastSheetLink());
+  const [sheetPlayers, setSheetPlayers] = useState<PlayerAccountRecord[]>([]);
+  const [sheetMatchLogs, setSheetMatchLogs] = useState<SheetMatchLogEntry[]>([]);
+  const [pendingSheetConfirm, setPendingSheetConfirm] = useState<SheetConfirmRequest | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState<boolean>(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const skipNextSaveRef = useRef<boolean>(false);
+  const lastSyncedMatchSigRef = useRef<string>('');
+
+  const resolvedProtagonists = useMemo(
+    () => PROTAGONIST_ROLES.map((role) => resolveProtagonistWithOverrides(role, assetOverrides)),
+    [assetOverrides],
+  );
+  const resolvedDefaultProtagonist =
+    resolvedProtagonists.find((r) => r.id === DEFAULT_PROTAGONIST.id) ?? resolvedProtagonists[0];
+  const selectedProtagonist =
+    resolvedProtagonists.find((r) => r.id === selectedProtagonistId) ?? resolvedDefaultProtagonist;
+
+  const allProtagonistsDefeated = useMemo(
+    () =>
+      PROTAGONIST_ROLES.every((role) => {
+        const status = protagonistPunishMap[role.id];
+        return status === 'PUNISHED' || status === 'ULTIMATE_PUNISHED';
+      }),
+    [protagonistPunishMap],
+  );
+
+  const highestUnlockedStage = useMemo(
+    () => computeHighestUnlockedStage(bossStats, clearedStageIds),
+    [bossStats, clearedStageIds],
+  );
+
+  const liveActiveAccount = useMemo<PlayerAccountRecord | null>(() => {
+    if (!activeAccount) return null;
+    const agg = computeAggregateStats(bossStats);
+    return {
+      ...activeAccount,
+      nickname: playerName.trim() || activeAccount.nickname,
+      selectedProtagonistId,
+      cash: 0,
+      allDefeatedCount,
+      clearedStageIds,
+      bossCashMap: {},
+      bossStats,
+      protagonistPunishMap,
+      history: history.slice(0, 40),
+      totalWins: agg.totalWins,
+      totalLosses: agg.totalLosses,
+      totalSpankedBoss: agg.totalSpankedBoss,
+      totalSpankedByBoss: agg.totalSpankedByBoss,
+      totalUltimateSpankedBoss: agg.totalUltimateSpankedBoss,
+      totalUltimateSpankedByBoss: agg.totalUltimateSpankedByBoss,
+      highestUnlockedStage,
+    };
+  }, [
+    activeAccount,
+    playerName,
+    selectedProtagonistId,
+    allDefeatedCount,
+    clearedStageIds,
+    bossStats,
+    protagonistPunishMap,
+    history,
+    highestUnlockedStage,
+  ]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeGoogleAuth((user, tokenOk) => {
+      setGoogleUser(user);
+      setHasGoogleToken(tokenOk);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    loadAllAssetOverrides().then((loaded) => {
+      if (active) setAssetOverrides(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    fetchRemoteSheetPlayers()
+      .then((remotePlayers) => {
+        if (remotePlayers.length > 0) {
+          setLocalAccounts((prev) => {
+            const merged = mergePlayerLists(remotePlayers, prev);
+            saveLocalAccounts(merged);
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (activeAccount) return;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          selectedProtagonistId?: string;
+          playerName?: string;
+          clearedStageIds?: string[];
+          allDefeatedCount?: number;
+          bossStats?: Record<string, BossRecordStats>;
+          protagonistPunishMap?: Record<string, ProtagonistPunishStatus>;
+          history?: MatchRecord[];
+        };
+        if (parsed.selectedProtagonistId) {
+          setSelectedProtagonistId(getProtagonistById(parsed.selectedProtagonistId).id);
+        }
+        if (parsed.playerName) {
+          setPlayerName(parsed.playerName);
+        }
+        if (Array.isArray(parsed.clearedStageIds)) {
+          setClearedStageIds(parsed.clearedStageIds);
+        }
+        if (typeof parsed.allDefeatedCount === 'number' && Number.isFinite(parsed.allDefeatedCount)) {
+          setAllDefeatedCount(Math.max(0, Math.round(parsed.allDefeatedCount)));
+        }
+        if (parsed.bossStats && typeof parsed.bossStats === 'object') {
+          setBossStats(parsed.bossStats);
+        }
+        if (parsed.protagonistPunishMap && typeof parsed.protagonistPunishMap === 'object') {
+          setProtagonistPunishMap(parsed.protagonistPunishMap);
+        }
+        if (Array.isArray(parsed.history)) setHistory(parsed.history.slice(0, 40));
+      }
+    } catch {
+      // Ignore corrupt storage
+    }
+  }, [activeAccount]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          selectedProtagonistId,
+          playerName,
+          clearedStageIds,
+          allDefeatedCount,
+          bossStats,
+          protagonistPunishMap,
+          history: history.slice(0, 40),
+        }),
+      );
+    } catch {
+      // Ignore quota issues
+    }
+  }, [
+    selectedProtagonistId,
+    playerName,
+    clearedStageIds,
+    allDefeatedCount,
+    bossStats,
+    protagonistPunishMap,
+    history,
+  ]);
+
+  useEffect(() => {
+    if (!liveActiveAccount) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+    const updatedRecord: PlayerAccountRecord = {
+      ...liveActiveAccount,
+      updatedAt: new Date().toISOString(),
+    };
+    setLocalAccounts((prev) => {
+      const next = prev.map((acc) =>
+        acc.username.toLowerCase() === updatedRecord.username.toLowerCase() ? updatedRecord : acc,
+      );
+      saveLocalAccounts(next);
+      return next;
+    });
+    let matchTimer: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      void syncPlayerToRemoteSheet(updatedRecord);
+      const latestMatch = updatedRecord.history[0];
+      if (latestMatch) {
+        const sig = `${latestMatch.id}::${latestMatch.tauntComment}`;
+        if (sig !== lastSyncedMatchSigRef.current) {
+          lastSyncedMatchSigRef.current = sig;
+          matchTimer = setTimeout(() => {
+            void syncMatchLogToRemoteSheet(updatedRecord, latestMatch);
+          }, 250);
+        }
+      }
+    }, 500);
+    return () => {
+      clearTimeout(timer);
+      if (matchTimer) clearTimeout(matchTimer);
+    };
+  }, [liveActiveAccount]);
+
+  const [mathMatch, setMathMatch] = useState<MathMatchState | null>(null);
+  const matchTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const matchRecordedRef = useRef<string | null>(null);
+  const questionDeckStateRef = useRef<SavedQuestionDeckState>(loadSavedQuestionDeckState());
+  const assetOverridesRef = useRef<AllAssetOverrides>({});
+  assetOverridesRef.current = assetOverrides;
+
+  // Multiplayer room & session state
+  const mpSessionUid = useMemo(() => getMultiplayerSessionUid(), []);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [mpRoom, setMpRoom] = useState<MultiplayerRoom | null>(null);
+  const [mpEliminatedIndices, setMpEliminatedIndices] = useState<number[]>([]);
+  const [mpWrongReviews, setMpWrongReviews] = useState<MissedQuestionReview[]>([]);
+  const mpRecordedWrongKeysRef = useRef<Set<string>>(new Set());
+  const mpRecordedRoomRef = useRef<string | null>(null);
+  const mpAutoCountdownRef = useRef<string | null>(null);
+  const mpAutoRevealRef = useRef<string | null>(null);
+  const mpTimeoutSubmittedRef = useRef<string | null>(null);
+  const mpDeadlineCheckedRef = useRef<string | null>(null);
+  const mpPrevPhaseRef = useRef<string | null>(null);
+
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const isArenaQuestionActive =
+    mathMatch?.phase === 'QUESTION' || mpRoom?.phase === 'QUESTION';
+  useEffect(() => {
+    if (!isArenaQuestionActive) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 60);
+    return () => clearInterval(id);
+  }, [isArenaQuestionActive]);
+
+  useEffect(() => {
+    if (!activeRoomCode) {
+      setMpRoom(null);
+      return;
+    }
+    const unsub = subscribeRoom(activeRoomCode, (room) => {
+      setMpRoom(room);
+    });
+    return () => unsub();
+  }, [activeRoomCode]);
+
+  useEffect(() => {
+    const onUnload = () => {
+      void removePresence(mpSessionUid);
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, [mpSessionUid]);
+
+  useEffect(() => {
+    if (!mpRoom || mpRoom.phase === 'WAITING' || mpRoom.phase === 'SUMMARY') return;
+    void upsertPresence(mpSessionUid, playerName, selectedProtagonistId, 'IN_MATCH').catch(
+      () => {},
+    );
+  }, [mpRoom?.phase, mpSessionUid, playerName, selectedProtagonistId]);
+
+  useEffect(() => {
+    setMpEliminatedIndices([]);
+  }, [mpRoom?.code, mpRoom?.questionIndex]);
+
+  useEffect(() => {
+    if (!mpRoom || mpRoom.phase === 'WAITING') {
+      mpRecordedWrongKeysRef.current.clear();
+      setMpWrongReviews([]);
+    }
+  }, [mpRoom?.code, mpRoom?.phase]);
+
+  const clearMatchTimers = useCallback(() => {
+    for (const t of matchTimersRef.current) clearTimeout(t);
+    matchTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => clearMatchTimers();
+  }, [clearMatchTimers]);
+
+  const appendHistoryRecord = useCallback((record: MatchRecord) => {
+    setHistory((prev) => [record, ...prev].slice(0, 40));
+  }, []);
+
+  const recordOutcomeStats = useCallback(
+    (bossId: string, outcome: 'WIN' | 'LOSS', isUltimatePunishment = false) => {
+      setBossStats((prev) => {
+        const cur = prev[bossId] ?? {
+          wins: 0,
+          losses: 0,
+          spankedBoss: 0,
+          spankedByBoss: 0,
+          ultimateSpankedBoss: 0,
+          ultimateSpankedByBoss: 0,
+        };
+        return {
+          ...prev,
+          [bossId]: {
+            wins: cur.wins + (outcome === 'WIN' ? 1 : 0),
+            losses: cur.losses + (outcome === 'LOSS' ? 1 : 0),
+            spankedBoss: cur.spankedBoss,
+            spankedByBoss: cur.spankedByBoss + (outcome === 'LOSS' ? 1 : 0),
+            ultimateSpankedBoss: cur.ultimateSpankedBoss ?? 0,
+            ultimateSpankedByBoss:
+              (cur.ultimateSpankedByBoss ?? 0) + (outcome === 'LOSS' && isUltimatePunishment ? 1 : 0),
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const finalizeMatchFailure = useCallback(
+    (
+      snapshot: MathMatchState,
+      detail: SettlementDetail,
+      missedReview: MissedQuestionReview,
+      tauntLine: string,
+    ) => {
+      if (matchRecordedRef.current) return;
+      const recId = `m_${Date.now()}`;
+      matchRecordedRef.current = recId;
+
+      recordOutcomeStats(snapshot.boss.id, 'LOSS', detail.isUltimateDefeat);
+      setLastDefeatingBossId(snapshot.boss.appearanceBossId ?? snapshot.boss.id);
+
+      const nextStatus: ProtagonistPunishStatus = detail.isUltimateDefeat
+        ? 'ULTIMATE_PUNISHED'
+        : 'PUNISHED';
+
+      setProtagonistPunishMap((prevMap) => {
+        const wasAllDefeated = PROTAGONIST_ROLES.every((r) => {
+          const st = prevMap[r.id];
+          return st === 'PUNISHED' || st === 'ULTIMATE_PUNISHED';
+        });
+        const nextMap: Record<string, ProtagonistPunishStatus> = {
+          ...prevMap,
+          [snapshot.playerProtagonistId]: nextStatus,
+        };
+        const isNowAllDefeated = PROTAGONIST_ROLES.every((r) => {
+          const st = nextMap[r.id];
+          return st === 'PUNISHED' || st === 'ULTIMATE_PUNISHED';
+        });
+        if (!wasAllDefeated && isNowAllDefeated) {
+          setAllDefeatedCount((c) => c + 1);
+        }
+        return nextMap;
+      });
+
+      appendHistoryRecord({
+        id: recId,
+        timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+        recordedAt: new Date().toLocaleString('zh-TW', { hour12: false }),
+        mode: '國小數學關卡',
+        opponentName: `第 ${snapshot.boss.stageNumber} 關 · ${snapshot.boss.name}`,
+        result: 'LOSS',
+        bankruptPunished: true,
+        isUltimatePunishment: detail.isUltimateDefeat,
+        heartsRemaining: 0,
+        correctCount: snapshot.correctCount,
+        cashAfter: 0,
+        tauntComment: `${tauntLine}（第 ${missedReview.questionNumber} 題失誤）`,
+      });
+    },
+    [appendHistoryRecord, recordOutcomeStats],
+  );
+
+  const finalizeMatchVictory = useCallback(
+    (snapshot: MathMatchState, finalHearts: number, finalCorrectCount: number) => {
+      if (matchRecordedRef.current) return false;
+      const recId = `m_${Date.now()}`;
+      matchRecordedRef.current = recId;
+
+      const wasAlreadyCleared = clearedStageIds.includes(snapshot.boss.id);
+      const newlyUnlockedNext = !wasAlreadyCleared && snapshot.boss.stageNumber < GAME_CONFIG.STAGE_COUNT;
+
+      setClearedStageIds((prev) =>
+        prev.includes(snapshot.boss.id) ? prev : [...prev, snapshot.boss.id],
+      );
+
+      recordOutcomeStats(snapshot.boss.id, 'WIN', false);
+
+      appendHistoryRecord({
+        id: recId,
+        timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+        recordedAt: new Date().toLocaleString('zh-TW', { hour12: false }),
+        mode: '國小數學關卡',
+        opponentName: `第 ${snapshot.boss.stageNumber} 關 · ${snapshot.boss.name}`,
+        result: 'WIN',
+        bankruptPunished: false,
+        isUltimatePunishment: false,
+        heartsRemaining: finalHearts,
+        correctCount: finalCorrectCount,
+        cashAfter: finalHearts,
+        tauntComment: snapshot.boss.clearLine,
+      });
+
+      return newlyUnlockedNext;
+    },
+    [appendHistoryRecord, clearedStageIds, recordOutcomeStats],
+  );
+
+  const advanceAfterReveal = useCallback(() => {
+    clearMatchTimers();
+    setMathMatch((prev) => {
+      if (!prev || prev.phase !== 'REVEAL') return prev;
+
+      if (prev.hearts <= 0 && prev.settlementDetail && prev.missedReview) {
+        soundFX.playBankruptAlarm();
+        return {
+          ...prev,
+          phase: 'PUNISHMENT',
+          punishHits: 0,
+          punishLog: [],
+        };
+      }
+
+      if (prev.questionIndex + 1 < prev.questions.length) {
+        const baseDuration = getProtagonistQuestionDurationMs(
+          prev.boss.questionTimeMs,
+          prev.playerProtagonistId,
+        );
+        return {
+          ...prev,
+          phase: 'QUESTION',
+          questionIndex: prev.questionIndex + 1,
+          questionStartedAt: Date.now(),
+          questionDurationMs: baseDuration,
+          answeredIndex: null,
+          eliminatedIndices: [],
+          revealData: null,
+        };
+      }
+
+      const newlyUnlocked = finalizeMatchVictory(prev, prev.hearts, prev.correctCount);
+      return {
+        ...prev,
+        phase: 'SUMMARY',
+        newlyUnlockedNextStage: newlyUnlocked,
+      };
+    });
+  }, [clearMatchTimers, finalizeMatchVictory]);
+
+  const evaluateCurrentQuestion = useCallback(
+    (selectedIndex: number | null) => {
+      clearMatchTimers();
+
+      setMathMatch((prev) => {
+        if (!prev || prev.phase !== 'QUESTION' || prev.answeredIndex !== null) return prev;
+        const q = prev.questions[prev.questionIndex];
+        if (!q) return prev;
+
+        const wasTimeout = selectedIndex === null;
+        const isCorrect = !wasTimeout && selectedIndex === q.correctIndex;
+
+        const ability = getProtagonistAbility(prev.playerProtagonistId);
+        let nextCorrectCount = prev.correctCount;
+        let nextStreak = prev.streak;
+        let nextMaxStreak = prev.maxStreak;
+        let nextHearts = prev.hearts;
+        let nextShieldUsed = prev.shieldUsed;
+        let nextHealUsed = prev.healUsed;
+        let shieldBlocked = false;
+        let healedHeart = false;
+        let triggeredImmediateFail = false;
+
+        if (isCorrect) {
+          soundFX.playCorrect();
+          nextCorrectCount += 1;
+          nextStreak += 1;
+          nextMaxStreak = Math.max(nextMaxStreak, nextStreak);
+
+          if (
+            ability.kind === 'STREAK_HEAL' &&
+            !nextHealUsed &&
+            nextStreak >= 4 &&
+            nextHearts < prev.maxHearts
+          ) {
+            nextHearts = Math.min(prev.maxHearts, nextHearts + 1);
+            nextHealUsed = true;
+            healedHeart = true;
+          }
+        } else {
+          soundFX.playWrong();
+          nextStreak = 0;
+          if (q.isTrapWarning) {
+            nextHearts = 0;
+            triggeredImmediateFail = true;
+          } else if (ability.kind === 'HEART_SHIELD' && !nextShieldUsed) {
+            nextShieldUsed = true;
+            shieldBlocked = true;
+          } else {
+            nextHearts = Math.max(0, nextHearts - 1);
+          }
+        }
+
+        const explanation = formatQuestionExplanation(q, !isCorrect, prev.boss);
+        const wrongEntry: MissedQuestionReview | null = !isCorrect
+          ? {
+              question: q,
+              questionNumber: prev.questionIndex + 1,
+              selectedOptionIndex: wasTimeout ? null : selectedIndex,
+              formattedExplanation: explanation,
+            }
+          : null;
+        const nextWrongReviews = wrongEntry
+          ? [...prev.wrongReviews, wrongEntry]
+          : prev.wrongReviews;
+
+        let settlementDetail: SettlementDetail | null = prev.settlementDetail;
+        let missedReview: MissedQuestionReview | null = prev.missedReview;
+        let generatedTaunt = prev.generatedTaunt;
+
+        if (nextHearts === 0) {
+          const isTrapFailure = Boolean(q.isTrapWarning);
+          const isEarlyFailure =
+            !isTrapFailure && prev.questionIndex <= GAME_CONFIG.EARLY_DEFEAT_LAST_QUESTION_INDEX;
+          const isUltimateDefeat = isTrapFailure || isEarlyFailure;
+
+          settlementDetail = {
+            heartsRemaining: 0,
+            correctCount: nextCorrectCount,
+            totalQuestions: prev.questions.length,
+            failedQuestionIndex: prev.questionIndex,
+            isTrapFailure,
+            isEarlyFailure,
+            isUltimateDefeat,
+            ultimateReason: isTrapFailure
+              ? 'TRAP_QUESTION'
+              : isEarlyFailure
+                ? 'EARLY_DEFEAT'
+                : undefined,
+          };
+
+          missedReview = wrongEntry ?? {
+            question: q,
+            questionNumber: prev.questionIndex + 1,
+            selectedOptionIndex: wasTimeout ? null : selectedIndex,
+            formattedExplanation: explanation,
+          };
+
+          generatedTaunt = prev.boss.punishLine;
+
+          const snapshotForRecord: MathMatchState = {
+            ...prev,
+            correctCount: nextCorrectCount,
+            hearts: 0,
+          };
+          finalizeMatchFailure(snapshotForRecord, settlementDetail, missedReview, generatedTaunt);
+        }
+
+        return {
+          ...prev,
+          phase: 'REVEAL',
+          hearts: nextHearts,
+          correctCount: nextCorrectCount,
+          streak: nextStreak,
+          maxStreak: nextMaxStreak,
+          answeredIndex: wasTimeout ? -1 : selectedIndex,
+          shieldUsed: nextShieldUsed,
+          healUsed: nextHealUsed,
+          revealData: {
+            correctIndex: q.correctIndex,
+            explanation,
+            isCorrect,
+            wasTimeout,
+            shieldBlocked,
+            healedHeart,
+            triggeredImmediateFail,
+          },
+          missedReview,
+          wrongReviews: nextWrongReviews,
+          settlementDetail,
+          generatedTaunt,
+        };
+      });
+
+      const autoAdvanceDelay = 2400;
+      const t = setTimeout(() => {
+        advanceAfterReveal();
+      }, autoAdvanceDelay);
+      matchTimersRef.current.push(t);
+    },
+    [advanceAfterReveal, clearMatchTimers, finalizeMatchFailure],
+  );
+
+  // Detect question timeout
+  useEffect(() => {
+    if (!mathMatch || mathMatch.phase !== 'QUESTION') return;
+    const elapsed = nowMs - mathMatch.questionStartedAt;
+    if (elapsed >= mathMatch.questionDurationMs) {
+      evaluateCurrentQuestion(null);
+    }
+  }, [mathMatch, nowMs, evaluateCurrentQuestion]);
+
+  // Last 3 seconds urgent tick SFX
+  const lastBeepSecRef = useRef<number>(-1);
+  useEffect(() => {
+    if (!mathMatch || mathMatch.phase !== 'QUESTION') {
+      lastBeepSecRef.current = -1;
+      return;
+    }
+    const rem = Math.max(
+      0,
+      mathMatch.questionDurationMs - (nowMs - mathMatch.questionStartedAt),
+    );
+    const sec = Math.ceil(rem / 1000);
+    if (sec >= 1 && sec <= 3 && sec !== lastBeepSecRef.current) {
+      lastBeepSecRef.current = sec;
+      soundFX.playTick(sec <= 2);
+    }
+  }, [nowMs, mathMatch]);
+
+  // Multiplayer room phase orchestration (timers, SFX, auto transitions, history recording)
+  useEffect(() => {
+    if (!mpRoom) {
+      mpPrevPhaseRef.current = null;
+      return;
+    }
+
+    const isHost = mpRoom.hostUid === mpSessionUid;
+    const isParticipant = isHost || mpRoom.guestUid === mpSessionUid;
+    const mySlot = isHost ? mpRoom.host : mpRoom.guest;
+    const oppSlot = isHost ? mpRoom.guest : mpRoom.host;
+
+    if (mpPrevPhaseRef.current !== mpRoom.phase) {
+      if (mpRoom.phase === 'PUNISHMENT') {
+        soundFX.playBankruptAlarm();
+      } else if (mpRoom.phase === 'REVEAL') {
+        const myRight = mySlot.answeredIndex === mpRoom.revealCorrectIndex;
+        if (myRight) {
+          soundFX.playCorrect();
+        } else {
+          soundFX.playWrong();
+          const sig = `${mpRoom.code}_Q${mpRoom.questionIndex}`;
+          if (isParticipant && !mpRecordedWrongKeysRef.current.has(sig)) {
+            mpRecordedWrongKeysRef.current.add(sig);
+            const revealedQ = buildTriviaQuestionFromSync(
+              mpRoom.questionIds[mpRoom.questionIndex] ?? '',
+              mpRoom.questionOrders[mpRoom.questionIndex] ?? '0,1,2,3',
+            );
+            if (revealedQ) {
+              const entry: MissedQuestionReview = {
+                question: revealedQ,
+                questionNumber: mpRoom.questionIndex + 1,
+                selectedOptionIndex: mySlot.answeredIndex >= 0 ? mySlot.answeredIndex : null,
+                formattedExplanation: formatQuestionExplanation(revealedQ, true, null),
+              };
+              setMpWrongReviews((prev) => [...prev, entry]);
+            }
+          }
+        }
+      }
+      mpPrevPhaseRef.current = mpRoom.phase;
+    }
+
+    if (mpRoom.phase === 'COUNTDOWN' && isHost) {
+      const sig = `${mpRoom.code}_CD`;
+      if (mpAutoCountdownRef.current !== sig) {
+        mpAutoCountdownRef.current = sig;
+        const timer = setTimeout(() => {
+          void startFirstQuestion(mpRoom.code);
+        }, 1600);
+        return () => clearTimeout(timer);
+      }
+    }
+
+    if (mpRoom.phase === 'REVEAL' && isHost) {
+      const sig = `${mpRoom.code}_REV_${mpRoom.questionIndex}`;
+      if (mpAutoRevealRef.current !== sig) {
+        mpAutoRevealRef.current = sig;
+        const timer = setTimeout(() => {
+          void advanceNextOrFinalizeMatch(mpRoom.code);
+        }, 2400);
+        return () => clearTimeout(timer);
+      }
+    }
+
+    if (mpRoom.phase === 'SUMMARY' && isParticipant) {
+      const sig = `${mpRoom.code}_SUM`;
+      if (mpRecordedRoomRef.current !== sig) {
+        mpRecordedRoomRef.current = sig;
+        const isTie = mpRoom.endReason === 'COMPLETED_TIE';
+        const isWin = !isTie && mpRoom.winnerUid === mpSessionUid;
+        const outcome: 'WIN' | 'LOSS' | 'TIE' = isTie ? 'TIE' : isWin ? 'WIN' : 'LOSS';
+        const punished =
+          outcome === 'LOSS' &&
+          mpRoom.endReason === 'HEARTS_DEPLETED' &&
+          mpRoom.settlement.targetPunishHits > 0;
+        appendHistoryRecord({
+          id: `mp_${mpRoom.code}_${Date.now()}`,
+          timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+          recordedAt: new Date().toLocaleString('zh-TW', { hour12: false }),
+          mode: '真人連線',
+          opponentName: `${oppSlot.name}（連線對手）`,
+          result: outcome,
+          bankruptPunished: punished,
+          isUltimatePunishment: punished && mpRoom.settlement.isUltimateDefeat,
+          heartsRemaining: mySlot.hearts,
+          correctCount: mySlot.correctCount,
+          cashAfter: mySlot.hearts,
+          tauntComment:
+            outcome === 'TIE'
+              ? `10 題作答完畢，雙方同答對 ${mySlot.correctCount} 題平手！`
+              : outcome === 'WIN'
+                ? `擊敗對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題）`
+                : `不敵對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題）`,
+        });
+      }
+    }
+  }, [mpRoom, mpSessionUid, appendHistoryRecord]);
+
+  // Multiplayer own timer expiration & fallback round resolution
+  useEffect(() => {
+    if (!mpRoom || mpRoom.phase !== 'QUESTION') return;
+    const isHost = mpRoom.hostUid === mpSessionUid;
+    const isGuest = mpRoom.guestUid === mpSessionUid;
+    if (!isHost && !isGuest) return;
+    const mySlot = isHost ? mpRoom.host : mpRoom.guest;
+
+    const myDeadline = mpRoom.questionStartedAtMs + mySlot.questionDurationMs;
+    if (mySlot.answeredIndex === -1 && nowMs >= myDeadline) {
+      const sig = `${mpRoom.code}_Q${mpRoom.questionIndex}_TO_${mpSessionUid}`;
+      if (mpTimeoutSubmittedRef.current !== sig) {
+        mpTimeoutSubmittedRef.current = sig;
+        void submitMatchAnswer(mpRoom.code, mpSessionUid, -2, 0);
+      }
+    }
+
+    const maxDeadline =
+      mpRoom.questionStartedAtMs +
+      Math.max(mpRoom.host.questionDurationMs, mpRoom.guest.questionDurationMs) +
+      1200;
+    if (nowMs >= maxDeadline && isHost) {
+      const sig = `${mpRoom.code}_Q${mpRoom.questionIndex}_RES`;
+      if (mpDeadlineCheckedRef.current !== sig) {
+        mpDeadlineCheckedRef.current = sig;
+        void resolveRoundIfDeadlinePassed(mpRoom.code);
+      }
+    }
+  }, [mpRoom, mpSessionUid, nowMs]);
+
+  const mpBeepSecRef = useRef<number>(-1);
+  useEffect(() => {
+    if (!mpRoom || mpRoom.phase !== 'QUESTION') {
+      mpBeepSecRef.current = -1;
+      return;
+    }
+    const isHost = mpRoom.hostUid === mpSessionUid;
+    const mySlot = isHost ? mpRoom.host : mpRoom.guest;
+    if (mySlot.answeredIndex !== -1) return;
+    const rem = Math.max(0, mySlot.questionDurationMs - (nowMs - mpRoom.questionStartedAtMs));
+    const sec = Math.ceil(rem / 1000);
+    if (sec >= 1 && sec <= 3 && sec !== mpBeepSecRef.current) {
+      mpBeepSecRef.current = sec;
+      soundFX.playTick(sec <= 2);
+    }
+  }, [mpRoom, mpSessionUid, nowMs]);
+
+  const startBossMatch = useCallback(
+    (boss: BossProfile) => {
+      const unlocked = !boss.unlockRequirementBossId || clearedStageIds.includes(boss.unlockRequirementBossId);
+      const currentProtagStatus = protagonistPunishMap[selectedProtagonistId] ?? 'NORMAL';
+      if (!unlocked || currentProtagStatus !== 'NORMAL' || allProtagonistsDefeated) return;
+
+      clearMatchTimers();
+      matchRecordedRef.current = null;
+      setShowAllDefeatedScreen(false);
+
+      const mirrorResolved = resolveMirrorBossForMatch(
+        boss,
+        createTimeSeededRng({
+          stageNumber: boss.stageNumber,
+          bossId: boss.id,
+          protagonistId: selectedProtagonistId,
+          seedHint: Date.now(),
+        }),
+      );
+      const assetBossId = mirrorResolved.appearanceBossId ?? mirrorResolved.id;
+      const resolvedTexts = resolveCharacterTexts(assetBossId, assetOverrides);
+      const effectiveBoss: BossProfile = {
+        ...mirrorResolved,
+        catchphrase: mirrorResolved.isRandomMirrorStage
+          ? mirrorResolved.catchphrase
+          : resolvedTexts.catchphrase,
+        punishLine: resolvedTexts.winTaunt,
+        clearLine: mirrorResolved.isRandomMirrorStage
+          ? mirrorResolved.clearLine
+          : resolvedTexts.lossTaunt,
+      };
+
+      const { questions, nextDeck, nextRecentIds } = pickFairMatchQuestions(
+        questionDeckStateRef.current.deck,
+        GAME_CONFIG.QUESTIONS_PER_MATCH,
+        {
+          stageNumber: effectiveBoss.stageNumber,
+          bossId: assetBossId,
+          protagonistId: selectedProtagonistId,
+          cooldownCount: questionDeckStateRef.current.recentIds.length,
+          seedHint:
+            Date.now() ^
+            hashStringSeed(`${activeAccount?.username ?? playerName}_${effectiveBoss.id}_${selectedProtagonistId}`),
+        },
+        questionDeckStateRef.current.recentIds,
+      );
+
+      const updatedDeckState: SavedQuestionDeckState = {
+        deck: nextDeck,
+        recentIds: nextRecentIds,
+      };
+      questionDeckStateRef.current = updatedDeckState;
+      try {
+        localStorage.setItem(QUESTION_DECK_STORAGE_KEY, JSON.stringify(updatedDeckState));
+      } catch {
+        // Ignore storage errors
+      }
+
+      const initialDurationMs = getProtagonistQuestionDurationMs(
+        effectiveBoss.questionTimeMs,
+        selectedProtagonistId,
+      );
+
+      const initialState: MathMatchState = {
+        boss: effectiveBoss,
+        playerProtagonistId: selectedProtagonistId,
+        phase: 'COUNTDOWN',
+        questions,
+        questionIndex: 0,
+        questionStartedAt: Date.now(),
+        questionDurationMs: initialDurationMs,
+        hearts: GAME_CONFIG.INITIAL_HEARTS,
+        maxHearts: GAME_CONFIG.INITIAL_HEARTS,
+        correctCount: 0,
+        streak: 0,
+        maxStreak: 0,
+        answeredIndex: null,
+        activeSkillUsed: false,
+        shieldUsed: false,
+        healUsed: false,
+        eliminatedIndices: [],
+        revealData: null,
+        missedReview: null,
+        wrongReviews: [],
+        settlementDetail: null,
+        punishHits: 0,
+        punishLog: [],
+        generatedTaunt: effectiveBoss.punishLine,
+        newlyUnlockedNextStage: false,
+      };
+      setMathMatch(initialState);
+
+      const startTimer = setTimeout(() => {
+        setMathMatch((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'QUESTION',
+                questionStartedAt: Date.now(),
+              }
+            : null,
+        );
+      }, 1600);
+      matchTimersRef.current.push(startTimer);
+    },
+    [
+      clearedStageIds,
+      protagonistPunishMap,
+      selectedProtagonistId,
+      allProtagonistsDefeated,
+      assetOverrides,
+      activeAccount?.username,
+      playerName,
+      clearMatchTimers,
+    ],
+  );
+
+  const handleTriggerActiveAbility = useCallback(() => {
+    setMathMatch((prev) => {
+      if (!prev || prev.phase !== 'QUESTION' || prev.answeredIndex !== null || prev.activeSkillUsed) {
+        return prev;
+      }
+      const q = prev.questions[prev.questionIndex];
+      if (!q) return prev;
+      const ability = getProtagonistAbility(prev.playerProtagonistId);
+      if (!ability.isActiveSkill) return prev;
+
+      if (ability.kind === 'ELIMINATE_TWO') {
+        const wrongIndices = [0, 1, 2, 3].filter((idx) => idx !== q.correctIndex);
+        const rng = createTimeSeededRng({
+          stageNumber: prev.boss.stageNumber,
+          bossId: prev.boss.id,
+          protagonistId: prev.playerProtagonistId,
+          seedHint: Date.now(),
+        });
+        const shuffledWrong = [...wrongIndices].sort(() => rng() - 0.5);
+        soundFX.playLockIn();
+        return {
+          ...prev,
+          activeSkillUsed: true,
+          eliminatedIndices: shuffledWrong.slice(0, 2),
+        };
+      }
+
+      if (ability.kind === 'TIME_BOOST') {
+        const cappedBoost = Math.min(
+          GAME_CONFIG.MAX_EXTRA_TIME_SKILL_MS,
+          ability.activeTimeBoostMs ?? GAME_CONFIG.MAX_EXTRA_TIME_SKILL_MS,
+        );
+        soundFX.playLockIn();
+        return {
+          ...prev,
+          activeSkillUsed: true,
+          questionDurationMs: prev.questionDurationMs + cappedBoost,
+        };
+      }
+
+      if (ability.kind === 'ELIMINATE_AND_TIME') {
+        const wrongIndices = [0, 1, 2, 3].filter((idx) => idx !== q.correctIndex);
+        const rng = createTimeSeededRng({
+          stageNumber: prev.boss.stageNumber,
+          bossId: prev.boss.id,
+          protagonistId: prev.playerProtagonistId,
+          seedHint: Date.now(),
+        });
+        const shuffledWrong = [...wrongIndices].sort(() => rng() - 0.5);
+        const boost = Math.min(
+          GAME_CONFIG.MAX_EXTRA_TIME_SKILL_MS,
+          ability.activeTimeBoostMs ?? 2000,
+        );
+        soundFX.playLockIn();
+        return {
+          ...prev,
+          activeSkillUsed: true,
+          eliminatedIndices: shuffledWrong.slice(0, 1),
+          questionDurationMs: Math.min(
+            prev.boss.questionTimeMs + GAME_CONFIG.MAX_EXTRA_TIME_SKILL_MS,
+            prev.questionDurationMs + boost,
+          ),
+        };
+      }
+
+      return prev;
+    });
+  }, []);
+
+  const handlePunishStrike = useCallback((description?: string) => {
+    const cleanDesc = description?.trim();
+    setMathMatch((prev) => {
+      if (!prev) return null;
+      const nextHits = prev.punishHits + 1;
+      const fallback =
+        DEFAULT_SOLO_HAND_LINES[
+          Math.min(nextHits - 1, DEFAULT_SOLO_HAND_LINES.length - 1)
+        ] ?? DEFAULT_SOLO_HAND_LINES[0];
+      const entry = `第 ${nextHits} 掌：${cleanDesc || fallback}`;
+      return {
+        ...prev,
+        punishHits: nextHits,
+        punishLog: [...prev.punishLog, entry],
+      };
+    });
+  }, []);
+
+  const handleToggleMute = () => {
+    soundFX.muted = !muted;
+    setMuted(!muted);
+  };
+
+  const handleSelectProtagonist = (roleId: string) => {
+    const nextRole = getProtagonistById(roleId);
+    setSelectedProtagonistId(nextRole.id);
+  };
+
+  const handleRestartAll = useCallback(() => {
+    clearMatchTimers();
+    setMathMatch(null);
+    setClearedStageIds([]);
+    setProtagonistPunishMap({});
+    setSelectedProtagonistId(DEFAULT_PROTAGONIST.id);
+    setShowAllDefeatedScreen(false);
+    setActiveTab('BOSS');
+  }, [clearMatchTimers]);
+
+  const handleUpdateAssetSlot = useCallback(
+    (characterId: string, slot: GallerySlotKind, override: SlotOverride) => {
+      setAssetOverrides((prev) => {
+        const next: AllAssetOverrides = {
+          ...prev,
+          [characterId]: {
+            ...(prev[characterId] ?? {}),
+            [slot]: override,
+          },
+        };
+        void persistAllAssetOverrides(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleResetAssetSlot = useCallback((characterId: string, slot: GallerySlotKind) => {
+    setAssetOverrides((prev) => {
+      const charOv = { ...(prev[characterId] ?? {}) };
+      delete charOv[slot];
+      const next = { ...prev };
+      if (Object.keys(charOv).length === 0) {
+        delete next[characterId];
+      } else {
+        next[characterId] = charOv;
+      }
+      void persistAllAssetOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetCharacterAssets = useCallback((characterId: string) => {
+    setAssetOverrides((prev) => {
+      const next = { ...prev };
+      delete next[characterId];
+      void persistAllAssetOverrides(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateCharacterTexts = useCallback(
+    (characterId: string, texts: CharacterTextConfig) => {
+      setAssetOverrides((prev) => {
+        const next: AllAssetOverrides = {
+          ...prev,
+          [characterId]: {
+            ...(prev[characterId] ?? {}),
+            texts,
+          },
+        };
+        void persistAllAssetOverrides(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleResetAllAssetOverrides = useCallback(() => {
+    setAssetOverrides({});
+    void persistAllAssetOverrides({});
+  }, []);
+
+  const handleResetAllState = useCallback(() => {
+    clearMatchTimers();
+    setMathMatch(null);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+    matchRecordedRef.current = null;
+    const freshState: SavedQuestionDeckState = {
+      deck: createShuffledQuestionDeck({ seedHint: Date.now() }),
+      recentIds: [],
+    };
+    questionDeckStateRef.current = freshState;
+    try {
+      localStorage.setItem(QUESTION_DECK_STORAGE_KEY, JSON.stringify(freshState));
+    } catch {
+      // Ignore
+    }
+    setSelectedProtagonistId(DEFAULT_PROTAGONIST.id);
+    setClearedStageIds([]);
+    setBossStats({});
+    setProtagonistPunishMap({});
+    setAllDefeatedCount(0);
+    setHistory([]);
+    setShowAllDefeatedScreen(false);
+    setGalleryUnlocked(false);
+  }, [clearMatchTimers]);
+
+  const handleLocalAccountsChange = useCallback((accounts: PlayerAccountRecord[]) => {
+    setLocalAccounts(accounts);
+    saveLocalAccounts(accounts);
+  }, []);
+
+  const handleDeleteAccount = useCallback(
+    (username: string) => {
+      const cleanTarget = username.trim().toLowerCase();
+      if (activeAccount && activeAccount.username.toLowerCase() === cleanTarget) {
+        try {
+          localStorage.removeItem(ACTIVE_ACCOUNT_STORAGE_KEY);
+        } catch {}
+        setActiveAccount(null);
+      }
+      setLocalAccounts((prev) => {
+        const next = prev.filter((a) => a.username.toLowerCase() !== cleanTarget);
+        saveLocalAccounts(next);
+        return next;
+      });
+    },
+    [activeAccount],
+  );
+
+  const handleAccountLoginSuccess = useCallback((account: PlayerAccountRecord) => {
+    skipNextSaveRef.current = true;
+    const firstMatch = account.history?.[0];
+    lastSyncedMatchSigRef.current = firstMatch
+      ? `${firstMatch.id}::${firstMatch.tauntComment}`
+      : '';
+    try {
+      localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, account.username);
+      localStorage.setItem(LAST_USED_USERNAME_KEY, account.username);
+    } catch {}
+    setActiveAccount(account);
+    setSelectedProtagonistId(getProtagonistById(account.selectedProtagonistId).id);
+    setPlayerName(account.nickname || account.username);
+    setBossStats(account.bossStats ?? {});
+    setClearedStageIds(deriveInitialClearedStageIds(account));
+    setProtagonistPunishMap(account.protagonistPunishMap ?? {});
+    setAllDefeatedCount(Math.max(0, Math.round(account.allDefeatedCount ?? 0)));
+    setHistory(account.history ?? []);
+    setShowAllDefeatedScreen(false);
+    setActiveTab('BOSS');
+  }, []);
+
+  const handleLogoutAccount = useCallback(() => {
+    try {
+      localStorage.removeItem(ACTIVE_ACCOUNT_STORAGE_KEY);
+    } catch {}
+    if (liveActiveAccount) {
+      const flushRecord: PlayerAccountRecord = {
+        ...liveActiveAccount,
+        updatedAt: new Date().toISOString(),
+      };
+      void syncPlayerToRemoteSheet(flushRecord);
+      const latestMatch = flushRecord.history[0];
+      if (latestMatch) {
+        const sig = `${latestMatch.id}::${latestMatch.tauntComment}`;
+        if (sig !== lastSyncedMatchSigRef.current) {
+          lastSyncedMatchSigRef.current = sig;
+          void syncMatchLogToRemoteSheet(flushRecord, latestMatch);
+        }
+      }
+    }
+    clearMatchTimers();
+    setMathMatch(null);
+    setShowAllDefeatedScreen(false);
+    setActiveAccount(null);
+  }, [liveActiveAccount, clearMatchTimers]);
+
+  const requestSheetConfirm = useCallback((req: SheetConfirmRequest) => {
+    setConfirmError(null);
+    setPendingSheetConfirm(req);
+  }, []);
+
+  const handleConfirmSheetAction = useCallback(async () => {
+    if (!pendingSheetConfirm) return;
+    setConfirmBusy(true);
+    setConfirmError(null);
+    try {
+      await pendingSheetConfirm.onConfirm();
+      setPendingSheetConfirm(null);
+    } catch (err) {
+      setConfirmError(err instanceof Error ? err.message : '執行試算表寫入時發生錯誤。');
+    } finally {
+      setConfirmBusy(false);
+    }
+  }, [pendingSheetConfirm]);
+
+  if (!activeAccount) {
+    return (
+      <StartAuthScreen
+        localAccounts={localAccounts}
+        onLocalAccountsChange={handleLocalAccountsChange}
+        onLoginSuccess={handleAccountLoginSuccess}
+      />
+    );
+  }
+
+  // =========================================================
+  // ACTIVE MULTIPLAYER MATCH VIEWS
+  // =========================================================
+  if (mpRoom && mpRoom.phase !== 'WAITING' && mpRoom.guestUid !== '') {
+    const isHost = mpRoom.hostUid === mpSessionUid;
+    const mySlot = isHost ? mpRoom.host : mpRoom.guest;
+    const oppSlot = isHost ? mpRoom.guest : mpRoom.host;
+    const myRole =
+      resolvedProtagonists.find((r) => r.id === mySlot.protagonistId) ?? selectedProtagonist;
+    const oppRole =
+      resolvedProtagonists.find((r) => r.id === oppSlot.protagonistId) ?? resolvedDefaultProtagonist;
+    const myAbility = getProtagonistAbility(myRole.id);
+    const oppAbility = getProtagonistAbility(oppRole.id);
+    const myTexts = resolveCharacterTexts(myRole.id, assetOverrides);
+
+    if (mpRoom.phase === 'PUNISHMENT') {
+      const isWinner = mpRoom.winnerUid === mpSessionUid;
+      const winnerRole =
+        mpRoom.winnerUid === mpRoom.hostUid
+          ? resolvedProtagonists.find((r) => r.id === mpRoom.host.protagonistId) ??
+            resolvedDefaultProtagonist
+          : resolvedProtagonists.find((r) => r.id === mpRoom.guest.protagonistId) ??
+            resolvedDefaultProtagonist;
+      const loserRole =
+        mpRoom.loserUid === mpRoom.hostUid
+          ? resolvedProtagonists.find((r) => r.id === mpRoom.host.protagonistId) ??
+            resolvedDefaultProtagonist
+          : resolvedProtagonists.find((r) => r.id === mpRoom.guest.protagonistId) ??
+            resolvedDefaultProtagonist;
+      const winnerSlot = mpRoom.winnerUid === mpRoom.hostUid ? mpRoom.host : mpRoom.guest;
+      const loserSlot = mpRoom.loserUid === mpRoom.hostUid ? mpRoom.host : mpRoom.guest;
+      const loserTexts = resolveCharacterTexts(loserRole.id, assetOverrides);
+      const isUltimate = mpRoom.settlement.isUltimateDefeat;
+      const rearAsset = isUltimate ? loserRole.specialPunish : loserRole.rearPunish;
+      const rearClass = isUltimate ? loserRole.specialPunishClass : loserRole.punishClass;
+
+      const failedIdx = Math.max(0, mpRoom.settlement.failedQuestionIndex);
+      const failedQ = buildTriviaQuestionFromSync(
+        mpRoom.questionIds[failedIdx] ?? '',
+        mpRoom.questionOrders[failedIdx] ?? '0,1,2,3',
+      );
+      const missedReview: MissedQuestionReview | null =
+        !isWinner && failedQ
+          ? {
+              question: failedQ,
+              questionNumber: failedIdx + 1,
+              selectedOptionIndex: loserSlot.answeredIndex >= 0 ? loserSlot.answeredIndex : null,
+              formattedExplanation: formatQuestionExplanation(failedQ, true, null),
+            }
+          : null;
+
+      return (
+        <div className="min-h-screen bg-[#0B1221]">
+          <PunishmentStage
+            punisherName={winnerSlot.name}
+            victimName={loserSlot.name}
+            victimAvatar={loserRole.awkwardAvatar}
+            teacherTauntImage={winnerRole.avatar}
+            victimAvatarClass={loserRole.awkwardClass}
+            teacherTauntClass={winnerRole.avatarClass}
+            rearSceneImage={rearAsset.image}
+            rearSceneClass={rearClass}
+            buttockTarget={{ cx: rearAsset.cx, cy: rearAsset.cy }}
+            hits={mpRoom.punishHits}
+            maxHits={mpRoom.settlement.targetPunishHits || GAME_CONFIG.MAX_PUNISH_HITS}
+            punishLog={mpRoom.punishLog}
+            settlementDetail={{
+              heartsRemaining: 0,
+              correctCount: loserSlot.correctCount,
+              totalQuestions: GAME_CONFIG.QUESTIONS_PER_MATCH,
+              failedQuestionIndex: failedIdx,
+              isTrapFailure: mpRoom.settlement.isTrapFailure,
+              isEarlyFailure: mpRoom.settlement.isEarlyFailure,
+              isUltimateDefeat: isUltimate,
+              ultimateReason: mpRoom.settlement.isTrapFailure
+                ? 'TRAP_QUESTION'
+                : mpRoom.settlement.isEarlyFailure
+                  ? 'EARLY_DEFEAT'
+                  : undefined,
+            }}
+            bossPunishLine="「在 1v1 對決中落敗了呢！乖乖接好這頓打屁股懲罰吧！」"
+            victimSpeechLine={loserTexts.lossTaunt || myTexts.lossTaunt}
+            missedReview={missedReview}
+            wrongReviews={!isWinner ? mpWrongReviews : []}
+            allProtagonistsDefeated={false}
+            autoStrikeEnabled={isWinner}
+            canManualStrike={isWinner}
+            isMultiplayerWinnerView={isWinner}
+            backButtonLabel="檢視對戰結算"
+            onStrike={(desc) => {
+              if (isWinner) {
+                void deliverMultiplayerPunishStrike(
+                  mpRoom.code,
+                  desc || `第 ${mpRoom.punishHits + 1} 掌清脆落下！`,
+                );
+              }
+            }}
+            onBackToLobby={() => {
+              void completeMultiplayerPunishment(mpRoom.code);
+            }}
+          />
+        </div>
+      );
+    }
+
+    if (mpRoom.phase === 'SUMMARY') {
+      const outcome: 'WIN' | 'LOSS' | 'TIE' =
+        mpRoom.endReason === 'COMPLETED_TIE'
+          ? 'TIE'
+          : mpRoom.winnerUid === mpSessionUid
+            ? 'WIN'
+            : 'LOSS';
+      return (
+        <div className="min-h-screen bg-[#0B1221]">
+          <MatchSummaryView
+            multiplayerSummary={{
+              roomCode: mpRoom.code,
+              outcome,
+              endReason: mpRoom.endReason,
+              totalQuestions: GAME_CONFIG.QUESTIONS_PER_MATCH,
+              myName: mySlot.name,
+              myAvatar: myRole.avatar,
+              myAvatarClass: myRole.avatarClass,
+              myHearts: mySlot.hearts,
+              myCorrect: mySlot.correctCount,
+              oppName: oppSlot.name,
+              oppAvatar: oppRole.avatar,
+              oppAvatarClass: oppRole.avatarClass,
+              oppHearts: oppSlot.hearts,
+              oppCorrect: oppSlot.correctCount,
+              wrongReviews: mpWrongReviews,
+              onBackToMultiplayerLobby: () => {
+                setActiveRoomCode(null);
+                setMpRoom(null);
+                setMpWrongReviews([]);
+                mpRecordedWrongKeysRef.current.clear();
+                setActiveTab('MULTIPLAYER');
+              },
+            }}
+          />
+        </div>
+      );
+    }
+
+    const currentQ = buildTriviaQuestionFromSync(
+      mpRoom.questionIds[mpRoom.questionIndex] ?? '',
+      mpRoom.questionOrders[mpRoom.questionIndex] ?? '0,1,2,3',
+    );
+    const myRemainingMs =
+      mpRoom.phase === 'QUESTION'
+        ? Math.max(
+            0,
+            Math.min(
+              mySlot.questionDurationMs,
+              mySlot.questionDurationMs - (nowMs - mpRoom.questionStartedAtMs),
+            ),
+          )
+        : mySlot.questionDurationMs;
+    const oppRemainingMs =
+      mpRoom.phase === 'QUESTION'
+        ? Math.max(
+            0,
+            Math.min(
+              oppSlot.questionDurationMs,
+              oppSlot.questionDurationMs - (nowMs - mpRoom.questionStartedAtMs),
+            ),
+          )
+        : oppSlot.questionDurationMs;
+
+    const mpRevealData =
+      mpRoom.phase === 'REVEAL' && currentQ
+        ? {
+            correctIndex: mpRoom.revealCorrectIndex,
+            explanation: formatQuestionExplanation(
+              currentQ,
+              mySlot.answeredIndex !== mpRoom.revealCorrectIndex,
+              null,
+            ),
+            isCorrect: mySlot.answeredIndex === mpRoom.revealCorrectIndex,
+            wasTimeout: mySlot.answeredIndex === -2,
+            shieldBlocked: mySlot.lastOutcomeTag === 'SHIELD_BLOCK',
+            healedHeart: mySlot.lastOutcomeTag === 'STREAK_HEAL',
+            triggeredImmediateFail: mySlot.lastOutcomeTag === 'TRAP_FAIL',
+          }
+        : null;
+
+    const myFighter: ArenaProtagonist = {
+      name: `${mySlot.name}（${myRole.name}）`,
+      tagline: myRole.tagline,
+      socialHandle: mySlot.socialHandle || undefined,
+      avatar: myRole.avatar,
+      avatarClass: myRole.avatarClass,
+      hearts: mySlot.hearts,
+      maxHearts: GAME_CONFIG.INITIAL_HEARTS,
+      correctCount: mySlot.correctCount,
+      streak: mySlot.streak,
+      maxStreak: mySlot.maxStreak,
+      answeredIndex: mySlot.answeredIndex >= 0 ? mySlot.answeredIndex : null,
+      ability: myAbility,
+      activeSkillUsed: mySlot.activeSkillUsed,
+      shieldUsed: mySlot.shieldUsed,
+      healUsed: mySlot.healUsed,
+    };
+
+    const arenaOpponent: ArenaOpponent = {
+      name: `${oppSlot.name}（${oppRole.name}）`,
+      tagline: oppRole.tagline,
+      socialHandle: oppSlot.socialHandle || undefined,
+      avatar: oppRole.avatar,
+      avatarClass: oppRole.avatarClass,
+      hearts: oppSlot.hearts,
+      maxHearts: GAME_CONFIG.INITIAL_HEARTS,
+      correctCount: oppSlot.correctCount,
+      streak: oppSlot.streak,
+      remainingMs: oppRemainingMs,
+      questionDurationMs: oppSlot.questionDurationMs,
+      answered: oppSlot.answeredIndex !== -1,
+      timedOut: oppSlot.answeredIndex === -2,
+      abilityName: oppAbility.name,
+      activeSkillUsed: oppSlot.activeSkillUsed,
+    };
+
+    const placeholderTeacher: ArenaTeacher = {
+      name: oppSlot.name,
+      title: '1v1 連線對決',
+      city: `房號 #${mpRoom.code}`,
+      stageNumber: mpRoom.difficultyStage,
+      avatar: oppRole.avatar,
+      avatarClass: oppRole.avatarClass,
+      comment: '',
+    };
+
+    return (
+      <div className="min-h-screen bg-[#0B1221]">
+        <QuizBattleArena
+          phase={mpRoom.phase}
+          questionIndex={mpRoom.questionIndex}
+          totalQuestions={GAME_CONFIG.QUESTIONS_PER_MATCH}
+          remainingMs={myRemainingMs}
+          questionDurationMs={mySlot.questionDurationMs}
+          question={currentQ}
+          eliminatedIndices={mpEliminatedIndices}
+          revealData={mpRevealData}
+          protagonist={myFighter}
+          teacher={placeholderTeacher}
+          opponent={arenaOpponent}
+          roomCode={mpRoom.code}
+          onSelectAnswer={(idx) => {
+            soundFX.playLockIn();
+            const rem = Math.max(
+              0,
+              mySlot.questionDurationMs - (Date.now() - mpRoom.questionStartedAtMs),
+            );
+            void submitMatchAnswer(mpRoom.code, mpSessionUid, idx, rem);
+          }}
+          onTriggerActiveAbility={() => {
+            if (!currentQ || mySlot.activeSkillUsed || mySlot.answeredIndex !== -1) return;
+            soundFX.playLockIn();
+            if (myAbility.kind === 'ELIMINATE_TWO' || myAbility.kind === 'ELIMINATE_AND_TIME') {
+              const wrongIndices = [0, 1, 2, 3].filter((idx) => idx !== currentQ.correctIndex);
+              const rng = createTimeSeededRng({ seedHint: Date.now() });
+              const picked = [...wrongIndices]
+                .sort(() => rng() - 0.5)
+                .slice(0, myAbility.kind === 'ELIMINATE_TWO' ? 2 : 1);
+              setMpEliminatedIndices(picked);
+            }
+            void triggerPlayerActiveAbility(mpRoom.code, mpSessionUid);
+          }}
+          onAdvanceReveal={
+            isHost ? () => void advanceNextOrFinalizeMatch(mpRoom.code) : undefined
+          }
+          onForfeit={() => {
+            void forfeitMultiplayerMatch(mpRoom.code, mpSessionUid);
+          }}
+        />
+      </div>
+    );
+  }
+
+  // =========================================================
+  // ACTIVE SOLO MATCH VIEWS
+  // =========================================================
+  if (mathMatch) {
+    const assetBossId = mathMatch.boss.appearanceBossId ?? mathMatch.boss.id;
+    const bossAssets = resolveBossAssetsWithOverrides(assetBossId, assetOverrides);
+    const matchProtag =
+      resolvedProtagonists.find((r) => r.id === mathMatch.playerProtagonistId) ??
+      selectedProtagonist;
+    const playerTexts = resolveCharacterTexts(matchProtag.id, assetOverrides);
+    const ability = getProtagonistAbility(matchProtag.id);
+
+    if (mathMatch.phase === 'PUNISHMENT') {
+      const isUltimate = Boolean(mathMatch.settlementDetail?.isUltimateDefeat);
+      const rearAsset = isUltimate ? matchProtag.specialPunish : matchProtag.rearPunish;
+      const rearClass = isUltimate
+        ? matchProtag.specialPunishClass
+        : matchProtag.punishClass;
+
+      return (
+        <div className="min-h-screen bg-[#0B1221]">
+          <PunishmentStage
+            punisherName={mathMatch.boss.name}
+            victimName={matchProtag.name}
+            victimAvatar={matchProtag.awkwardAvatar}
+            teacherTauntImage={bossAssets.tauntImage}
+            victimAvatarClass={matchProtag.awkwardClass}
+            teacherTauntClass={bossAssets.tauntClass}
+            rearSceneImage={rearAsset.image}
+            rearSceneClass={rearClass}
+            buttockTarget={{ cx: rearAsset.cx, cy: rearAsset.cy }}
+            hits={mathMatch.punishHits}
+            maxHits={
+              isUltimate ? GAME_CONFIG.ULTIMATE_PUNISH_HITS : GAME_CONFIG.MAX_PUNISH_HITS
+            }
+            punishLog={mathMatch.punishLog}
+            settlementDetail={mathMatch.settlementDetail}
+            bossPunishLine={mathMatch.generatedTaunt}
+            victimSpeechLine={playerTexts.lossTaunt}
+            presetDescriptions={getRolePunishPresets(
+              mathMatch.boss.appearanceBossId ?? mathMatch.boss.id,
+              true,
+            )}
+            missedReview={mathMatch.missedReview}
+            wrongReviews={mathMatch.wrongReviews}
+            allProtagonistsDefeated={allProtagonistsDefeated}
+            onStrike={handlePunishStrike}
+            onBackToLobby={() => {
+              clearMatchTimers();
+              setMathMatch(null);
+            }}
+          />
+        </div>
+      );
+    }
+
+    if (mathMatch.phase === 'SUMMARY') {
+      const nextBoss =
+        BOSS_PROFILES.find((b) => b.stageNumber === mathMatch.boss.stageNumber + 1) ?? null;
+      return (
+        <div className="min-h-screen bg-[#0B1221]">
+          <MatchSummaryView
+            boss={mathMatch.boss}
+            nextBoss={nextBoss}
+            protagonistName={matchProtag.name}
+            protagonistAvatar={matchProtag.avatar}
+            protagonistAvatarClass={matchProtag.avatarClass}
+            teacherAvatar={bossAssets.awkwardAvatar}
+            teacherAvatarClass={bossAssets.awkwardClass}
+            teacherClearLine={mathMatch.boss.clearLine}
+            correctCount={mathMatch.correctCount}
+            totalQuestions={mathMatch.questions.length}
+            maxStreak={mathMatch.maxStreak}
+            heartsRemaining={mathMatch.hearts}
+            maxHearts={mathMatch.maxHearts}
+            newlyUnlockedNextStage={mathMatch.newlyUnlockedNextStage}
+            wrongReviews={mathMatch.wrongReviews}
+            onChallengeNextStage={
+              nextBoss
+                ? () => {
+                    startBossMatch(nextBoss);
+                  }
+                : undefined
+            }
+            onRematch={() =>
+              startBossMatch(
+                BOSS_PROFILES.find((b) => b.id === mathMatch.boss.id) ?? mathMatch.boss,
+              )
+            }
+            onBackToLobby={() => {
+              clearMatchTimers();
+              setMathMatch(null);
+            }}
+          />
+        </div>
+      );
+    }
+
+    const q = mathMatch.questions[mathMatch.questionIndex];
+    const remainingMs =
+      mathMatch.phase === 'QUESTION'
+        ? Math.max(
+            0,
+            Math.min(
+              mathMatch.questionDurationMs,
+              mathMatch.questionDurationMs - (nowMs - mathMatch.questionStartedAt),
+            ),
+          )
+        : mathMatch.questionDurationMs;
+
+    const protagonistFighter: ArenaProtagonist = {
+      name: `${playerName}（${matchProtag.name}）`,
+      tagline: matchProtag.tagline,
+      socialHandle: liveActiveAccount?.instagram?.trim() || undefined,
+      avatar: matchProtag.avatar,
+      avatarClass: matchProtag.avatarClass,
+      hearts: mathMatch.hearts,
+      maxHearts: mathMatch.maxHearts,
+      correctCount: mathMatch.correctCount,
+      streak: mathMatch.streak,
+      maxStreak: mathMatch.maxStreak,
+      answeredIndex: mathMatch.answeredIndex,
+      ability,
+      activeSkillUsed: mathMatch.activeSkillUsed,
+      shieldUsed: mathMatch.shieldUsed,
+      healUsed: mathMatch.healUsed,
+    };
+
+    const teacherFighter: ArenaTeacher = {
+      name: mathMatch.boss.name,
+      title: mathMatch.boss.title,
+      city: mathMatch.boss.city,
+      stageNumber: mathMatch.boss.stageNumber,
+      avatar: bossAssets.avatar,
+      avatarClass: bossAssets.avatarClass,
+      comment: getShortBossBattleComment(assetBossId, mathMatch.phase, q?.isTrapWarning),
+    };
+
+    return (
+      <div className="min-h-screen bg-[#0B1221]">
+        <QuizBattleArena
+          phase={mathMatch.phase}
+          questionIndex={mathMatch.questionIndex}
+          totalQuestions={mathMatch.questions.length}
+          remainingMs={remainingMs}
+          questionDurationMs={mathMatch.questionDurationMs}
+          question={q ?? null}
+          eliminatedIndices={mathMatch.eliminatedIndices}
+          revealData={mathMatch.revealData}
+          protagonist={protagonistFighter}
+          teacher={teacherFighter}
+          onSelectAnswer={(idx) => {
+            soundFX.playLockIn();
+            evaluateCurrentQuestion(idx);
+          }}
+          onTriggerActiveAbility={handleTriggerActiveAbility}
+          onAdvanceReveal={advanceAfterReveal}
+          onForfeit={() => {
+            clearMatchTimers();
+            setMathMatch(null);
+          }}
+        />
+      </div>
+    );
+  }
+
+  // =========================================================
+  // LOBBY & SUPPORTING VIEWS
+  // =========================================================
+  const getHomePortrait = (
+    role: (typeof resolvedProtagonists)[number],
+    status: ProtagonistPunishStatus = 'NORMAL',
+  ) => {
+    if (status === 'ULTIMATE_PUNISHED') {
+      return {
+        image: role.specialPunish.image,
+        imgClass: role.specialPunishClass,
+      };
+    }
+    if (status === 'PUNISHED') {
+      return {
+        image: role.rearPunish.image,
+        imgClass: role.punishClass,
+      };
+    }
+    return {
+      image: role.avatar,
+      imgClass: role.avatarClass,
+    };
+  };
+
+  const selectedPunishStatus: ProtagonistPunishStatus =
+    protagonistPunishMap[selectedProtagonist.id] ?? 'NORMAL';
+  const isSelectedDefeated = selectedPunishStatus !== 'NORMAL';
+  const selectedHomePortrait = getHomePortrait(selectedProtagonist, selectedPunishStatus);
+  const selectedAbility = getProtagonistAbility(selectedProtagonist.id);
+  const selectedCustomCatchphrase = getCustomCharacterTextsOnly(
+    selectedProtagonist.id,
+    assetOverrides,
+  )?.catchphrase;
+  const selectedLobbyMonologue = getProtagonistLobbyMonologue(
+    selectedProtagonist.id,
+    selectedPunishStatus,
+    selectedCustomCatchphrase,
+  );
+  const defeatedCount = PROTAGONIST_ROLES.filter((r) => {
+    const st = protagonistPunishMap[r.id];
+    return st === 'PUNISHED' || st === 'ULTIMATE_PUNISHED';
+  }).length;
+
+  return (
+    <div className="min-h-screen bg-[#0B1221] text-slate-100">
+      <header className="border-b border-slate-800 bg-[#0E1629]/95 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-6 px-4 py-4">
+          <button
+            type="button"
+            onClick={() => {
+              setShowAllDefeatedScreen(false);
+              setActiveTab('BOSS');
+            }}
+            className="text-xl font-black tracking-tight text-white whitespace-nowrap shrink-0"
+          >
+            數學挑戰王
+          </button>
+
+          <nav className="flex items-center gap-6 overflow-x-auto text-sm font-semibold">
+            {(
+              [
+                { id: 'BOSS', label: '關卡挑戰' },
+                { id: 'MULTIPLAYER', label: '連線對戰' },
+                { id: 'GALLERY', label: '角色藝廊' },
+                { id: 'RULES', label: '規則說明' },
+                { id: 'HISTORY', label: '戰績紀錄' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setShowAllDefeatedScreen(false);
+                  setActiveTab(tab.id);
+                }}
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  activeTab === tab.id
+                    ? 'text-amber-400 underline decoration-2 underline-offset-8'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 whitespace-nowrap shrink-0"
+            >
+              {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{muted ? '靜音中' : '音效開啟'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogoutAccount}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/90 px-3 py-2 text-xs font-bold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-300 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5 text-amber-400" />
+              <span>登出帳號</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="border-b border-slate-800/80 bg-[#121C33]">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-3 text-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              className={`h-14 w-[42px] overflow-hidden rounded-lg ring-2 ${
+                isSelectedDefeated ? 'ring-rose-400' : 'ring-amber-400/70'
+              }`}
+            >
+              <img
+                src={selectedHomePortrait.image}
+                alt={playerName}
+                referrerPolicy="no-referrer"
+                className={`h-full w-full object-cover ${selectedHomePortrait.imgClass}`}
+              />
+            </div>
+            <div>
+              <label className="sr-only" htmlFor="player-name-input">
+                挑戰者暱稱
+              </label>
+              <input
+                id="player-name-input"
+                type="text"
+                maxLength={14}
+                value={playerName}
+                onChange={(e) => setPlayerName(e.target.value)}
+                className="w-36 rounded-lg border border-slate-700 bg-[#0B1221] px-2.5 py-1 text-sm font-bold text-white focus:border-amber-400 focus:outline-none"
+              />
+              {liveActiveAccount && (
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold text-slate-400">@{liveActiveAccount.username}</span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-bold text-slate-200">
+                    {liveActiveAccount.educationLevel}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-black ${
+                      liveActiveAccount.studyStatus === '正在就讀'
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    <GraduationCap className="h-3 w-3" />
+                    {liveActiveAccount.studyStatus}
+                  </span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                    {liveActiveAccount.gender}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-5 text-xs">
+            <div className="flex items-center gap-2">
+              <Heart className="h-4 w-4 fill-rose-500 text-rose-400" />
+              <span className="text-slate-400">可用主角</span>
+              <span className="font-mono-num text-sm font-black text-white tabular-nums">
+                {PROTAGONIST_ROLES.length - defeatedCount} / {PROTAGONIST_ROLES.length} 位
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Swords className="h-4 w-4 text-amber-400" />
+              <span className="text-slate-400">已解鎖進度</span>
+              <span className="font-mono-num text-sm font-black text-amber-400 tabular-nums">
+                第 {highestUnlockedStage} / {GAME_CONFIG.STAGE_COUNT} 關
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-base leading-none" role="img" aria-label="全員失敗水蜜桃">
+                🍑
+              </span>
+              <span className="text-slate-400">全員失敗累計</span>
+              <span className="font-mono-num text-sm font-black text-rose-300 tabular-nums">
+                {allDefeatedCount} 次
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <main className="pb-12">
+        {activeTab === 'BOSS' && showAllDefeatedScreen && allProtagonistsDefeated ? (
+          <AllDefeatedGameOverView
+            protagonists={resolvedProtagonists}
+            punishMap={protagonistPunishMap}
+            teachers={GALLERY_BOSS_PROFILES.map((b): DefeatingTeacherOption => {
+              const bAssets = resolveBossAssetsWithOverrides(b.id, assetOverrides);
+              const bTexts = resolveCharacterTexts(b.id, assetOverrides);
+              return {
+                id: b.id,
+                name: b.name,
+                title: b.title,
+                tauntImage: bAssets.tauntImage,
+                tauntClass: bAssets.tauntClass,
+                punishLine: bTexts.winTaunt,
+              };
+            })}
+            initialTeacherId={lastDefeatingBossId}
+            allDefeatedCount={allDefeatedCount}
+            highestUnlockedStage={highestUnlockedStage}
+            onRestartAll={handleRestartAll}
+            onBackToLobby={() => setShowAllDefeatedScreen(false)}
+          />
+        ) : null}
+
+        {activeTab === 'BOSS' && (!showAllDefeatedScreen || !allProtagonistsDefeated) && (
+          <div className="mx-auto max-w-6xl px-4 pt-6">
+            {/* All-Defeated Lobby Banner */}
+            {allProtagonistsDefeated && (
+              <div className="mb-6 flex flex-col items-center justify-between gap-4 rounded-2xl border-2 border-rose-500 bg-rose-950/55 px-6 py-5 shadow-xl sm:flex-row">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-500/20 text-2xl">
+                    <span role="img" aria-label="水蜜桃">
+                      🍑
+                    </span>
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-black text-white">
+                      {PROTAGONIST_ROLES.length} 位主角已全數挑戰失敗！
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-rose-100/90">
+                      全部主角都已經被打屁股了。請點擊右側按鈕進入遊戲結束畫面，檢視老師嘲笑與逐一懲罰實況後重新開始（歷史紀錄將會保留）。
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAllDefeatedScreen(true)}
+                  className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-rose-500 px-5 py-3 text-sm font-black text-white shadow-lg transition-colors hover:bg-rose-400"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>點選進入遊戲結束畫面</span>
+                </button>
+              </div>
+            )}
+
+            <div className="relative overflow-hidden rounded-2xl border border-slate-700/70 bg-[#162038]">
+              <img
+                src={STAGE_BG_IMAGE}
+                alt="國小數學挑戰舞台"
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 h-full w-full object-cover opacity-35"
+              />
+              <div className="relative flex flex-col items-center justify-between gap-6 bg-gradient-to-r from-[#0B1221]/95 via-[#0B1221]/85 to-[#0B1221]/60 p-6 sm:flex-row sm:p-8">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-amber-300">
+                    國小數學綜合題庫 · {BOSS_PROFILES.length} 關 × {GAME_CONFIG.QUESTIONS_PER_MATCH} 題 · 限時最低減至 8 秒
+                  </p>
+                  <h1
+                    className="mt-2 text-3xl font-black text-white sm:text-4xl"
+                    style={{ textWrap: 'balance' }}
+                  >
+                    數學闖關挑戰，迎戰 {BOSS_PROFILES.length} 大關卡！
+                  </h1>
+                  <p className="mt-2 max-w-xl text-sm text-slate-300">
+                    從 {PROTAGONIST_ROLES.length} 位具備專屬技能的挑戰主角中挑選戰友，帶著 {GAME_CONFIG.INITIAL_HEARTS} 顆愛心迎戰五大數學主題與每關至少 3 題的紅框考驗，第 8～11 關維持 8 秒極限並加入更高挑戰強度與隨機鏡像考官！
+                  </p>
+
+                  {/* 6 Protagonist Selector */}
+                  <div className="mt-5">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-slate-300">
+                        選擇出戰主角（{PROTAGONIST_ROLES.length} 位角色切換）
+                      </span>
+                      <span className="font-semibold text-amber-300">
+                        {selectedProtagonist.name} · {selectedProtagonist.tagline}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6 sm:max-w-4xl">
+                      {resolvedProtagonists.map((role) => {
+                        const isSelected = role.id === selectedProtagonist.id;
+                        const rolePunishStatus: ProtagonistPunishStatus =
+                          protagonistPunishMap[role.id] ?? 'NORMAL';
+                        const isRoleDefeated = rolePunishStatus !== 'NORMAL';
+                        const rolePortrait = getHomePortrait(role, rolePunishStatus);
+                        const roleAbility = getProtagonistAbility(role.id);
+                        return (
+                          <button
+                            key={role.id}
+                            type="button"
+                            onClick={() => handleSelectProtagonist(role.id)}
+                            className={`group flex flex-col items-center overflow-hidden rounded-xl border-2 p-1.5 text-center transition-all ${
+                              isRoleDefeated
+                                ? isSelected
+                                  ? 'border-rose-400 bg-rose-950/35 shadow-lg shadow-rose-500/20'
+                                  : 'border-rose-500/60 bg-rose-950/20 hover:border-rose-400'
+                                : isSelected
+                                  ? 'border-amber-400 bg-amber-400/15 shadow-lg shadow-amber-500/15'
+                                  : 'border-slate-700/80 bg-[#0E1629]/90 hover:border-slate-500'
+                            }`}
+                          >
+                            <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg">
+                              <img
+                                src={rolePortrait.image}
+                                alt={role.name}
+                                referrerPolicy="no-referrer"
+                                className={`h-full w-full object-cover ${rolePortrait.imgClass} ${
+                                  isRoleDefeated ? 'brightness-90' : ''
+                                }`}
+                              />
+                              {isRoleDefeated && (
+                                <div className="absolute inset-x-0 bottom-0 bg-rose-950/90 py-0.5 text-[10px] font-black text-rose-200">
+                                  {rolePunishStatus === 'ULTIMATE_PUNISHED'
+                                    ? '終極打屁股'
+                                    : '被打屁股了'}
+                                </div>
+                              )}
+                            </div>
+                            <span
+                              className={`mt-1.5 w-full truncate text-[11px] font-black ${
+                                isSelected
+                                  ? isRoleDefeated
+                                    ? 'text-rose-300'
+                                    : 'text-amber-300'
+                                  : 'text-slate-200 group-hover:text-white'
+                              }`}
+                            >
+                              {role.name}
+                            </span>
+                            <span className="mt-0.5 w-full truncate text-[10px] font-bold leading-tight text-sky-300">
+                              {roleAbility.name}
+                            </span>
+                            <span className="w-full truncate text-[9px] leading-tight text-slate-400">
+                              {roleAbility.shortLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Selected Character Ability & Self-Dialogue */}
+                    <div
+                      className={`mt-3 sm:max-w-3xl rounded-xl border px-4 py-2.5 text-xs ${
+                        isSelectedDefeated
+                          ? 'border-rose-500/70 bg-rose-950/30'
+                          : 'border-slate-700/80 bg-[#0E1629]/90'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] leading-relaxed">
+                        <div>
+                          <span className="font-bold text-sky-300">{selectedAbility.name}：</span>
+                          <span className="text-slate-300">{selectedAbility.summary}</span>
+                        </div>
+                        <span
+                          className={`text-[10px] font-black ${
+                            isSelectedDefeated ? 'text-rose-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {selectedLobbyMonologue.moodLabel}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 border-t border-slate-800/80 pt-1.5 text-xs font-medium leading-relaxed text-slate-100">
+                        <span
+                          className={`font-bold ${
+                            isSelectedDefeated ? 'text-rose-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {selectedProtagonist.name}：
+                        </span>
+                        {selectedLobbyMonologue.monologue}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`shrink-0 overflow-hidden rounded-2xl border-2 bg-[#0E1629] shadow-2xl ${
+                    isSelectedDefeated ? 'border-rose-500' : 'border-amber-400/70'
+                  }`}
+                >
+                  <div className="h-64 w-[192px] overflow-hidden">
+                    <img
+                      src={selectedHomePortrait.image}
+                      alt={playerName}
+                      referrerPolicy="no-referrer"
+                      className={`h-full w-full object-cover ${selectedHomePortrait.imgClass}`}
+                    />
+                  </div>
+                  <div className="border-t border-slate-800 bg-[#0E1629]/95 px-3 py-2 text-center">
+                    <div className="text-xs font-black text-white">{playerName}</div>
+                    <div className="text-[11px] text-amber-300">
+                      {selectedProtagonist.name} · {selectedAbility.name}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-xl font-black text-white">
+                數學老師關卡挑戰（共 {BOSS_PROFILES.length} 關）
+              </h2>
+              <span className="text-xs text-slate-400">
+                每關 {GAME_CONFIG.QUESTIONS_PER_MATCH} 題 · {GAME_CONFIG.INITIAL_HEARTS} 顆愛心 · 通關即解鎖下一關
+              </span>
+            </div>
+
+            <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+              {BOSS_PROFILES.map((boss) => {
+                const stats = bossStats[boss.id] ?? {
+                  wins: 0,
+                  losses: 0,
+                  spankedBoss: 0,
+                  spankedByBoss: 0,
+                };
+                const resolvedAssets = resolveBossAssetsWithOverrides(boss.id, assetOverrides);
+                const resolvedTexts = resolveCharacterTexts(boss.id, assetOverrides);
+                const reqBoss = boss.unlockRequirementBossId
+                  ? BOSS_PROFILES.find((b) => b.id === boss.unlockRequirementBossId) ?? null
+                  : null;
+                const isUnlocked = !reqBoss || clearedStageIds.includes(reqBoss.id);
+                const isClearedInCurrentRun = clearedStageIds.includes(boss.id);
+                const stageSec = Math.round(boss.questionTimeMs / 1000);
+                const canStartStage =
+                  isUnlocked && !isSelectedDefeated && !allProtagonistsDefeated;
+
+                let leftLabel = '尚未挑戰';
+                let leftStyle = 'bg-slate-900/85 text-slate-300 border border-slate-700/80';
+                if (!isUnlocked) {
+                  leftLabel = `第 ${boss.stageNumber} 關未解鎖`;
+                  leftStyle = 'bg-slate-950/90 text-slate-400 border border-slate-700';
+                } else if (isClearedInCurrentRun) {
+                  leftLabel = '本輪已通關';
+                  leftStyle = 'bg-emerald-500 text-slate-950';
+                } else if (stats.wins > 0 || stats.losses > 0) {
+                  leftLabel = `${stats.wins}勝 ${stats.losses}敗`;
+                  leftStyle =
+                    stats.wins >= stats.losses
+                      ? 'bg-sky-400 text-slate-950'
+                      : 'bg-slate-800/95 text-rose-300 border border-rose-500/50';
+                }
+
+                return (
+                  <div
+                    key={boss.id}
+                    className={`flex flex-col justify-between overflow-hidden rounded-2xl border bg-[#162038] transition-transform ${
+                      isUnlocked
+                        ? 'border-slate-700/80 hover:-translate-y-0.5'
+                        : 'border-slate-800/90 opacity-90'
+                    }`}
+                  >
+                    <div>
+                      <div className="relative aspect-[3/4] w-full overflow-hidden bg-slate-900">
+                        <img
+                          src={resolvedAssets.avatar}
+                          alt={boss.name}
+                          referrerPolicy="no-referrer"
+                          className={`h-full w-full object-cover transition-all ${resolvedAssets.avatarClass} ${
+                            !isUnlocked ? 'grayscale-[45%] brightness-65' : ''
+                          }`}
+                        />
+
+                        <div
+                          className={`absolute left-2.5 top-2.5 rounded-md px-2 py-1 text-[11px] font-black shadow ${leftStyle}`}
+                        >
+                          {leftLabel}
+                        </div>
+
+                        <div className="absolute right-2.5 top-2.5 rounded-md border border-amber-400/50 bg-slate-950/85 px-2 py-1 font-mono-num text-[11px] font-black text-amber-300 shadow tabular-nums">
+                          每題 {stageSec} 秒
+                        </div>
+
+                        {!isUnlocked && reqBoss && (
+                          <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-slate-950/85 px-3 py-2 text-xs font-bold text-slate-200 backdrop-blur-sm">
+                            <Lock className="h-3.5 w-3.5 text-amber-400" />
+                            <span>通過第 {reqBoss.stageNumber} 關「{reqBoss.name}」後開放</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="p-4">
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                          <span>
+                            第 {boss.stageNumber} 關 · {boss.city}
+                          </span>
+                          {isClearedInCurrentRun && (
+                            <span className="inline-flex items-center gap-1 font-bold text-emerald-400">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              已過關
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="mt-1 text-lg font-black text-white">
+                          {boss.name} · {boss.title}
+                        </h3>
+                        {boss.stageMechanicLabel && (
+                          <div className="mt-1.5 inline-block rounded bg-sky-500/15 px-2 py-0.5 text-[11px] font-bold text-sky-300">
+                            {boss.stageMechanicLabel}
+                          </div>
+                        )}
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                          「{resolvedTexts.catchphrase}」
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-800 p-4">
+                      {isUnlocked && isSelectedDefeated && !allProtagonistsDefeated && (
+                        <div className="mb-2.5 rounded-lg border border-rose-500/40 bg-rose-950/35 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200">
+                          「{selectedProtagonist.name}」剛剛被打屁股了，請於上方改選其他主角應戰。
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!canStartStage}
+                        onClick={() => startBossMatch(boss)}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+                      >
+                        {!isUnlocked && reqBoss ? (
+                          <>
+                            <Lock className="h-4 w-4" />
+                            <span>需先通過第 {reqBoss.stageNumber} 關解鎖</span>
+                          </>
+                        ) : allProtagonistsDefeated ? (
+                          <>
+                            <span role="img" aria-label="水蜜桃">
+                              🍑
+                            </span>
+                            <span>全體主角失敗，請進入結算</span>
+                          </>
+                        ) : isSelectedDefeated ? (
+                          <>
+                            <Sparkles className="h-4 w-4" />
+                            <span>請先選擇其他主角上場</span>
+                          </>
+                        ) : (
+                          <>
+                            <Swords className="h-4 w-4" />
+                            <span>開始第 {boss.stageNumber} 關測驗（{stageSec} 秒）</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'MULTIPLAYER' && (
+          <MultiplayerLobbyView
+            sessionUid={mpSessionUid}
+            playerName={playerName}
+            playerSocialHandle={liveActiveAccount?.instagram ?? ''}
+            selectedProtagonistId={selectedProtagonistId}
+            onSelectProtagonist={(id) => handleSelectProtagonist(id)}
+            assetOverrides={assetOverrides}
+            activeWaitingRoom={mpRoom && mpRoom.phase === 'WAITING' ? mpRoom : null}
+            onRoomJoined={(room) => {
+              mpRecordedRoomRef.current = null;
+              setMpRoom(room);
+              setActiveRoomCode(room.code);
+            }}
+            onRoomCancelled={() => {
+              setActiveRoomCode(null);
+              setMpRoom(null);
+            }}
+            onBackToSolo={() => setActiveTab('BOSS')}
+          />
+        )}
+
+        {activeTab === 'GALLERY' && (
+          <PunishmentGallery
+            unlocked={galleryUnlocked}
+            onUnlock={() => setGalleryUnlocked(true)}
+            onLock={() => setGalleryUnlocked(false)}
+            bossStats={bossStats}
+            assetOverrides={assetOverrides}
+            onUpdateSlot={handleUpdateAssetSlot}
+            onUpdateTexts={handleUpdateCharacterTexts}
+            onResetSlot={handleResetAssetSlot}
+            onResetCharacter={handleResetCharacterAssets}
+            onResetAllOverrides={handleResetAllAssetOverrides}
+            onResetAllState={handleResetAllState}
+            onOpenAdminPortal={() => setAdminPortalOpen(true)}
+          />
+        )}
+
+        {activeTab === 'RULES' && <RulesAndHostingGuide />}
+
+        {activeTab === 'HISTORY' && (
+          <div className="mx-auto max-w-4xl space-y-6 px-4 pt-6">
+            <div className="rounded-2xl border border-slate-700/80 bg-[#162038] p-6">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+                <div className="flex items-center gap-2">
+                  <History className="h-5 w-5 text-amber-400" />
+                  <h2 className="text-xl font-black text-white">數學闖關與懲罰戰績簿</h2>
+                </div>
+                <span className="text-xs text-slate-400 tabular-nums">
+                  共 {history.length} 筆紀錄 · 全員失敗 {allDefeatedCount} 次
+                </span>
+              </div>
+
+              {history.length === 0 ? (
+                <div className="py-12 text-center text-sm text-slate-400">
+                  目前還沒有闖關紀錄，快去挑戰第 1 關出題老師吧！
+                </div>
+              ) : (
+                <div className="mt-4 divide-y divide-slate-800">
+                  {history.map((item) => (
+                    <div key={item.id} className="space-y-1.5 py-3.5 text-sm">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <span className="font-mono-num text-xs text-slate-400">
+                            {item.timestamp}
+                          </span>
+                          <span className="text-xs text-slate-400">{item.mode}</span>
+                          <span className="font-bold text-white">{item.opponentName}</span>
+                          {item.bankruptPunished && (
+                            <span
+                              className={`text-xs font-black ${
+                                item.isUltimatePunishment ? 'text-fuchsia-300' : 'text-rose-400'
+                              }`}
+                            >
+                              {item.isUltimatePunishment
+                                ? '· 終極打屁股'
+                                : '· 打屁股'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-4">
+                          <span
+                            className={`font-bold ${
+                              item.result === 'WIN'
+                                ? 'text-emerald-400'
+                                : item.result === 'TIE'
+                                  ? 'text-amber-300'
+                                  : 'text-rose-400'
+                            }`}
+                          >
+                            {item.result === 'WIN'
+                              ? '通關／獲勝'
+                              : item.result === 'TIE'
+                                ? '雙方平手'
+                                : '挑戰失敗'}
+                          </span>
+                          <span className="font-mono-num text-xs text-rose-300 tabular-nums">
+                            {typeof item.correctCount === 'number'
+                              ? `答對 ${item.correctCount} 題 · `
+                              : ''}
+                            剩餘 {item.heartsRemaining ?? item.cashAfter ?? 0} 心
+                          </span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-300">戰況／評語：{item.tauntComment}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <PunishmentSummaryTable
+              bossStats={bossStats}
+              allDefeatedCount={allDefeatedCount}
+            />
+          </div>
+        )}
+      </main>
+
+      <AdminPortalModal
+        open={adminPortalOpen}
+        googleUser={googleUser}
+        hasGoogleToken={hasGoogleToken}
+        sheetInfo={sheetInfo}
+        sheetPlayers={sheetPlayers}
+        sheetMatchLogs={sheetMatchLogs}
+        localAccounts={localAccounts}
+        onClose={() => setAdminPortalOpen(false)}
+        onSheetInfoChange={setSheetInfo}
+        onSheetPlayersLoaded={setSheetPlayers}
+        onSheetMatchLogsLoaded={setSheetMatchLogs}
+        onLocalAccountsChange={handleLocalAccountsChange}
+        onDeleteAccount={handleDeleteAccount}
+        requestSheetConfirm={requestSheetConfirm}
+      />
+
+      <SheetConfirmModal
+        request={pendingSheetConfirm}
+        busy={confirmBusy}
+        error={confirmError}
+        onCancel={() => {
+          setConfirmError(null);
+          setPendingSheetConfirm(null);
+        }}
+        onConfirm={handleConfirmSheetAction}
+      />
+    </div>
+  );
+}

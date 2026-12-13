@@ -1,0 +1,1159 @@
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  limit,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  buildTriviaQuestionFromSync,
+  createShuffledQuestionDeck,
+  GAME_CONFIG,
+  getProtagonistAbility,
+  getProtagonistQuestionDurationMs,
+  pickFairMatchQuestions,
+  type TriviaQuestion,
+} from '../shared/gameData';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo: Array<{ providerId?: string | null; email?: string | null }>;
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: getMultiplayerSessionUid(),
+      email: null,
+      emailVerified: null,
+      isAnonymous: true,
+      tenantId: null,
+      providerInfo: [],
+    },
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+let connectionChecked = false;
+export async function testFirestoreConnection(): Promise<boolean> {
+  if (connectionChecked) return true;
+  connectionChecked = true;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration (client is offline).');
+    }
+    return false;
+  }
+}
+
+// Run startup connectivity check
+void testFirestoreConnection();
+
+const SESSION_UID_STORAGE_KEY = 'math_quiz_mp_session_uid';
+
+export function getMultiplayerSessionUid(): string {
+  if (typeof window === 'undefined') return 'mp_server_fallback_001';
+  const existing = window.localStorage.getItem(SESSION_UID_STORAGE_KEY);
+  if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+    return existing;
+  }
+  const randomPart =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 20)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+  const generated = `mp_${randomPart}`.slice(0, 48);
+  window.localStorage.setItem(SESSION_UID_STORAGE_KEY, generated);
+  return generated;
+}
+
+export type PresenceStatus = 'LOBBY' | 'MATCHING' | 'IN_MATCH';
+
+export interface MultiplayerPresence {
+  uid: string;
+  displayName: string;
+  protagonistId: string;
+  status: PresenceStatus;
+  updatedAtMs: number;
+}
+
+export type RoomPhase =
+  | 'WAITING'
+  | 'COUNTDOWN'
+  | 'QUESTION'
+  | 'REVEAL'
+  | 'PUNISHMENT'
+  | 'SUMMARY';
+
+export type MatchEndReason =
+  | ''
+  | 'HEARTS_DEPLETED'
+  | 'COMPLETED_TIE'
+  | 'COMPLETED_SCORE'
+  | 'FORFEIT';
+
+export type UltimateDefeatReason =
+  | ''
+  | 'EARLY_DEFEAT'
+  | 'TRAP_DEFEAT'
+  | 'BOTH_CLEAR_TIE'
+  | 'SCORE_TIEBREAK';
+
+export interface MultiplayerPlayerSlot {
+  name: string;
+  socialHandle: string;
+  protagonistId: string;
+  hearts: number;
+  score: number;
+  correctCount: number;
+  streak: number;
+  maxStreak: number;
+  answeredIndex: number; // -1: pending, -2: timed out, 0..3: chosen option
+  answeredAtMs: number; // remainingMs saved upon answering (>= 0)
+  questionDurationMs: number; // per-player timer duration on current question
+  activeSkillUsed: boolean;
+  shieldUsed: boolean;
+  healUsed: boolean;
+  scoreMultiplier: number; // 1 or 2
+  lastScoreDelta: number;
+  lastOutcomeTag: string;
+}
+
+export interface MultiplayerSettlement {
+  targetPunishHits: number;
+  loserHeartsRemaining: number;
+  winnerHeartsRemaining: number;
+  loserCorrectCount: number;
+  winnerCorrectCount: number;
+  failedQuestionIndex: number;
+  isTrapFailure: boolean;
+  isEarlyFailure: boolean;
+  isUltimateDefeat: boolean;
+  ultimateReason: UltimateDefeatReason;
+}
+
+export interface MultiplayerRoom {
+  code: string;
+  isPublic: boolean;
+  baseQuestionTimeMs: 8000 | 10000 | 12000;
+  difficultyStage: number;
+  phase: RoomPhase;
+  roundNumber: number;
+  hostUid: string;
+  guestUid: string;
+  host: MultiplayerPlayerSlot;
+  guest: MultiplayerPlayerSlot;
+  questionIds: string[];
+  questionOrders: string[];
+  questionIndex: number;
+  questionStartedAtMs: number;
+  revealCorrectIndex: number;
+  winnerUid: string;
+  loserUid: string;
+  endReason: MatchEndReason;
+  settlement: MultiplayerSettlement;
+  punishHits: number;
+  punishLog: string[];
+}
+
+export interface MultiplayerPreset {
+  id: 'BASIC_12S' | 'FAST_10S' | 'EXTREME_8S';
+  label: string;
+  baseQuestionTimeMs: 8000 | 10000 | 12000;
+  difficultyStage: number;
+}
+
+export const MULTIPLAYER_PRESETS: MultiplayerPreset[] = [
+  {
+    id: 'BASIC_12S',
+    label: '12 秒一題',
+    baseQuestionTimeMs: 12000,
+    difficultyStage: 4,
+  },
+  {
+    id: 'FAST_10S',
+    label: '10 秒一題',
+    baseQuestionTimeMs: 10000,
+    difficultyStage: 6,
+  },
+  {
+    id: 'EXTREME_8S',
+    label: '8 秒一題',
+    baseQuestionTimeMs: 8000,
+    difficultyStage: 10,
+  },
+];
+
+function createActiveSlot(
+  name: string,
+  protagonistId: string,
+  baseQuestionTimeMs: number,
+  socialHandle?: string,
+): MultiplayerPlayerSlot {
+  return {
+    name: name.trim().slice(0, 32) || '挑戰玩家',
+    socialHandle: (socialHandle ?? '').trim().slice(0, 30),
+    protagonistId: protagonistId || 'protag_1',
+    hearts: GAME_CONFIG.INITIAL_HEARTS,
+    score: 0,
+    correctCount: 0,
+    streak: 0,
+    maxStreak: 0,
+    answeredIndex: -1,
+    answeredAtMs: 0,
+    questionDurationMs: getProtagonistQuestionDurationMs(baseQuestionTimeMs, protagonistId),
+    activeSkillUsed: false,
+    shieldUsed: false,
+    healUsed: false,
+    scoreMultiplier: 1,
+    lastScoreDelta: 0,
+    lastOutcomeTag: '',
+  };
+}
+
+function createEmptySlot(): MultiplayerPlayerSlot {
+  return {
+    name: '',
+    socialHandle: '',
+    protagonistId: '',
+    hearts: GAME_CONFIG.INITIAL_HEARTS,
+    score: 0,
+    correctCount: 0,
+    streak: 0,
+    maxStreak: 0,
+    answeredIndex: -1,
+    answeredAtMs: 0,
+    questionDurationMs: 0,
+    activeSkillUsed: false,
+    shieldUsed: false,
+    healUsed: false,
+    scoreMultiplier: 1,
+    lastScoreDelta: 0,
+    lastOutcomeTag: '',
+  };
+}
+
+function createEmptySettlement(): MultiplayerSettlement {
+  return {
+    targetPunishHits: 0,
+    loserHeartsRemaining: GAME_CONFIG.INITIAL_HEARTS,
+    winnerHeartsRemaining: GAME_CONFIG.INITIAL_HEARTS,
+    loserCorrectCount: 0,
+    winnerCorrectCount: 0,
+    failedQuestionIndex: -1,
+    isTrapFailure: false,
+    isEarlyFailure: false,
+    isUltimateDefeat: false,
+    ultimateReason: '',
+  };
+}
+
+function generateRoomCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+export async function upsertPresence(
+  uid: string,
+  displayName: string,
+  protagonistId: string,
+  status: PresenceStatus,
+): Promise<void> {
+  const path = `mp_presence/${uid}`;
+  const ref = doc(db, 'mp_presence', uid);
+  const safeName = displayName.trim().slice(0, 32) || '數學挑戰者';
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid,
+        displayName: safeName,
+        protagonistId,
+        status,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        displayName: safeName,
+        protagonistId,
+        status,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removePresence(uid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'mp_presence', uid));
+  } catch {
+    // Ignore cleanup errors on unload
+  }
+}
+
+export function subscribeOnlinePresence(
+  onUpdate: (players: MultiplayerPresence[]) => void,
+): Unsubscribe {
+  const q = query(
+    collection(db, 'mp_presence'),
+    where('status', 'in', ['LOBBY', 'MATCHING', 'IN_MATCH']),
+    limit(40),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const now = Date.now();
+      const rows: MultiplayerPresence[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        const updatedMs =
+          typeof d.updatedAt?.toMillis === 'function' ? d.updatedAt.toMillis() : now;
+        if (now - updatedMs <= 120_000) {
+          rows.push({
+            uid: String(d.uid ?? docSnap.id),
+            displayName: String(d.displayName ?? '玩家'),
+            protagonistId: String(d.protagonistId ?? 'protag_1'),
+            status: (d.status as PresenceStatus) ?? 'LOBBY',
+            updatedAtMs: updatedMs,
+          });
+        }
+      });
+      rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onUpdate(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'mp_presence');
+    },
+  );
+}
+
+export function subscribeWaitingRooms(
+  onUpdate: (rooms: MultiplayerRoom[]) => void,
+): Unsubscribe {
+  const q = query(
+    collection(db, 'mp_rooms'),
+    where('isPublic', '==', true),
+    where('phase', '==', 'WAITING'),
+    limit(20),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: MultiplayerRoom[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push(docSnap.data() as MultiplayerRoom);
+      });
+      onUpdate(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'mp_rooms');
+    },
+  );
+}
+
+export function subscribeRoom(
+  roomCode: string,
+  onUpdate: (room: MultiplayerRoom | null) => void,
+): Unsubscribe {
+  const code = roomCode.trim().toUpperCase();
+  return onSnapshot(
+    doc(db, 'mp_rooms', code),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(snapshot.data() as MultiplayerRoom);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, `mp_rooms/${code}`);
+    },
+  );
+}
+
+export async function createMatchRoom(params: {
+  hostUid: string;
+  hostName: string;
+  hostSocialHandle?: string;
+  hostProtagonistId: string;
+  isPublic: boolean;
+  preset: MultiplayerPreset;
+  roundNumber?: number;
+}): Promise<MultiplayerRoom> {
+  const deck = createShuffledQuestionDeck({
+    stageNumber: params.preset.difficultyStage,
+    protagonistId: params.hostProtagonistId,
+  });
+  const drawn = pickFairMatchQuestions(deck, GAME_CONFIG.QUESTIONS_PER_MATCH, {
+    stageNumber: params.preset.difficultyStage,
+    protagonistId: params.hostProtagonistId,
+  });
+
+  const code = generateRoomCode();
+  const roomData: MultiplayerRoom = {
+    code,
+    isPublic: params.isPublic,
+    baseQuestionTimeMs: params.preset.baseQuestionTimeMs,
+    difficultyStage: params.preset.difficultyStage,
+    phase: 'WAITING',
+    roundNumber: params.roundNumber ?? 1,
+    hostUid: params.hostUid,
+    guestUid: '',
+    host: createActiveSlot(
+      params.hostName,
+      params.hostProtagonistId,
+      params.preset.baseQuestionTimeMs,
+      params.hostSocialHandle,
+    ),
+    guest: createEmptySlot(),
+    questionIds: drawn.questions.map((q) => q.id),
+    questionOrders: drawn.questionOrders,
+    questionIndex: 0,
+    questionStartedAtMs: 0,
+    revealCorrectIndex: -1,
+    winnerUid: '',
+    loserUid: '',
+    endReason: '',
+    settlement: createEmptySettlement(),
+    punishHits: 0,
+    punishLog: [],
+  };
+
+  try {
+    await setDoc(doc(db, 'mp_rooms', code), {
+      ...roomData,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return roomData;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function joinMatchRoom(params: {
+  roomCode: string;
+  guestUid: string;
+  guestName: string;
+  guestSocialHandle?: string;
+  guestProtagonistId: string;
+}): Promise<MultiplayerRoom> {
+  const code = params.roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        throw new Error('找不到該對戰房間代碼，請確認房號是否正確。');
+      }
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'WAITING' || room.guestUid !== '') {
+        throw new Error('此對戰房間已滿員或已開始測驗。');
+      }
+      if (room.hostUid === params.guestUid) {
+        throw new Error('無法加入自己建立的房間，請等待其他挑戰者或開啟新分頁測試。');
+      }
+      const guestSlot = createActiveSlot(
+        params.guestName,
+        params.guestProtagonistId,
+        room.baseQuestionTimeMs,
+        params.guestSocialHandle,
+      );
+      tx.update(ref, {
+        guestUid: params.guestUid,
+        guest: guestSlot,
+        phase: 'COUNTDOWN',
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...room,
+        guestUid: params.guestUid,
+        guest: guestSlot,
+        phase: 'COUNTDOWN',
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('找不到') || (error instanceof Error && error.message.startsWith('此對戰')) || (error instanceof Error && error.message.startsWith('無法加入'))) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function quickMatchOrCreateRoom(params: {
+  uid: string;
+  displayName: string;
+  socialHandle?: string;
+  protagonistId: string;
+  preset: MultiplayerPreset;
+}): Promise<{ room: MultiplayerRoom; role: 'HOST' | 'GUEST' }> {
+  try {
+    const q = query(
+      collection(db, 'mp_rooms'),
+      where('isPublic', '==', true),
+      where('phase', '==', 'WAITING'),
+      limit(15),
+    );
+    const snap = await getDocs(q);
+    for (const docSnap of snap.docs) {
+      const candidate = docSnap.data() as MultiplayerRoom;
+      if (candidate.hostUid !== params.uid && candidate.guestUid === '') {
+        try {
+          const joined = await joinMatchRoom({
+            roomCode: candidate.code,
+            guestUid: params.uid,
+            guestName: params.displayName,
+            guestSocialHandle: params.socialHandle,
+            guestProtagonistId: params.protagonistId,
+          });
+          return { room: joined, role: 'GUEST' };
+        } catch {
+          // Someone else grabbed the room simultaneously, continue trying next room
+        }
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'mp_rooms');
+  }
+
+  const created = await createMatchRoom({
+    hostUid: params.uid,
+    hostName: params.displayName,
+    hostSocialHandle: params.socialHandle,
+    hostProtagonistId: params.protagonistId,
+    isPublic: true,
+    preset: params.preset,
+  });
+  return { room: created, role: 'HOST' };
+}
+
+export async function leaveWaitingRoom(roomCode: string, uid: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const room = snap.data() as MultiplayerRoom;
+    if (room.hostUid === uid && room.phase === 'WAITING' && room.guestUid === '') {
+      await deleteDoc(ref);
+    }
+  } catch {
+    // Ignore leave errors if already started or deleted
+  }
+}
+
+export async function startFirstQuestion(roomCode: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'COUNTDOWN' || room.guestUid === '') return;
+      tx.update(ref, {
+        phase: 'QUESTION',
+        questionStartedAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function triggerPlayerActiveAbility(
+  roomCode: string,
+  uid: string,
+): Promise<boolean> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return false;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'QUESTION') return false;
+
+      const isHost = room.hostUid === uid;
+      const isGuest = room.guestUid === uid;
+      if (!isHost && !isGuest) return false;
+
+      const slotKey = isHost ? 'host' : 'guest';
+      const slot = isHost ? room.host : room.guest;
+      if (slot.activeSkillUsed || slot.answeredIndex !== -1) return false;
+
+      const ability = getProtagonistAbility(slot.protagonistId);
+      if (!ability.isActiveSkill) return false;
+
+      const nextSlot: MultiplayerPlayerSlot = {
+        ...slot,
+        activeSkillUsed: true,
+      };
+
+      if (ability.kind === 'TIME_BOOST' || ability.kind === 'ELIMINATE_AND_TIME') {
+        const boost = Math.min(
+          GAME_CONFIG.MAX_EXTRA_TIME_SKILL_MS,
+          ability.activeTimeBoostMs ?? GAME_CONFIG.MAX_EXTRA_TIME_SKILL_MS,
+        );
+        nextSlot.questionDurationMs = Math.min(
+          room.baseQuestionTimeMs + GAME_CONFIG.MAX_EXTRA_TIME_SKILL_MS,
+          slot.questionDurationMs + boost,
+        );
+      }
+
+      tx.update(ref, {
+        [slotKey]: nextSlot,
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+function resolveSingleSlotRound(
+  slot: MultiplayerPlayerSlot,
+  question: TriviaQuestion,
+): MultiplayerPlayerSlot {
+  const isCorrect = slot.answeredIndex === question.correctIndex;
+  const ability = getProtagonistAbility(slot.protagonistId);
+
+  if (isCorrect) {
+    const newStreak = slot.streak + 1;
+    const newMaxStreak = Math.max(slot.maxStreak, newStreak);
+
+    let nextHearts = slot.hearts;
+    let nextHealUsed = slot.healUsed;
+    let tag = 'CORRECT';
+
+    if (
+      ability.kind === 'STREAK_HEAL' &&
+      !slot.healUsed &&
+      newStreak >= 4 &&
+      nextHearts < GAME_CONFIG.INITIAL_HEARTS
+    ) {
+      nextHearts = Math.min(GAME_CONFIG.INITIAL_HEARTS, nextHearts + 1);
+      nextHealUsed = true;
+      tag = 'STREAK_HEAL';
+    }
+
+    return {
+      ...slot,
+      hearts: nextHearts,
+      score: 0,
+      correctCount: slot.correctCount + 1,
+      streak: newStreak,
+      maxStreak: newMaxStreak,
+      healUsed: nextHealUsed,
+      lastScoreDelta: 0,
+      lastOutcomeTag: tag,
+    };
+  }
+
+  // Wrong or timeout
+  let nextHearts = slot.hearts;
+  let nextShieldUsed = slot.shieldUsed;
+  let tag = slot.answeredIndex === -2 ? 'TIMEOUT' : 'WRONG';
+
+  if (question.isTrapWarning) {
+    nextHearts = 0;
+    tag = 'TRAP_FAIL';
+  } else if (ability.kind === 'HEART_SHIELD' && !slot.shieldUsed) {
+    nextShieldUsed = true;
+    tag = 'SHIELD_BLOCK';
+  } else {
+    nextHearts = Math.max(0, slot.hearts - 1);
+  }
+
+  return {
+    ...slot,
+    hearts: nextHearts,
+    streak: 0,
+    shieldUsed: nextShieldUsed,
+    lastScoreDelta: 0,
+    lastOutcomeTag: tag,
+  };
+}
+
+export async function submitMatchAnswer(
+  roomCode: string,
+  uid: string,
+  chosenIndex: number, // 0..3 or -2 for timeout
+  remainingMs: number,
+): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'QUESTION') return;
+
+      const isHost = room.hostUid === uid;
+      const isGuest = room.guestUid === uid;
+      if (!isHost && !isGuest) return;
+
+      const slotKey = isHost ? 'host' : 'guest';
+      const mySlot = isHost ? room.host : room.guest;
+      const otherSlot = isHost ? room.guest : room.host;
+
+      if (mySlot.answeredIndex !== -1) return;
+
+      const safeChosen = chosenIndex >= 0 && chosenIndex <= 3 ? chosenIndex : -2;
+      const safeRemaining =
+        safeChosen >= 0
+          ? Math.max(0, Math.min(mySlot.questionDurationMs, Math.round(remainingMs)))
+          : 0;
+
+      const updatedMySlot: MultiplayerPlayerSlot = {
+        ...mySlot,
+        answeredIndex: safeChosen,
+        answeredAtMs: safeRemaining,
+      };
+
+      const nowMs = Date.now();
+      const otherDeadlinePassed =
+        otherSlot.answeredIndex === -1 &&
+        nowMs >= room.questionStartedAtMs + otherSlot.questionDurationMs + 1500;
+
+      const finalOtherSlot: MultiplayerPlayerSlot = otherDeadlinePassed
+        ? { ...otherSlot, answeredIndex: -2, answeredAtMs: 0 }
+        : otherSlot;
+
+      const bothResolved = finalOtherSlot.answeredIndex !== -1;
+
+      if (!bothResolved) {
+        tx.update(ref, {
+          [slotKey]: updatedMySlot,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+
+      const qId = room.questionIds[room.questionIndex];
+      const qOrder = room.questionOrders[room.questionIndex];
+      const question = buildTriviaQuestionFromSync(qId, qOrder);
+      if (!question) return;
+
+      const nextHost = isHost ? updatedMySlot : finalOtherSlot;
+      const nextGuest = isHost ? finalOtherSlot : updatedMySlot;
+
+      const resolvedHost = resolveSingleSlotRound(nextHost, question);
+      const resolvedGuest = resolveSingleSlotRound(nextGuest, question);
+
+      tx.update(ref, {
+        phase: 'REVEAL',
+        host: resolvedHost,
+        guest: resolvedGuest,
+        revealCorrectIndex: question.correctIndex,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function resolveRoundIfDeadlinePassed(roomCode: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'QUESTION') return;
+
+      const maxDuration = Math.max(room.host.questionDurationMs, room.guest.questionDurationMs);
+      if (Date.now() < room.questionStartedAtMs + maxDuration + 1200) {
+        return;
+      }
+
+      const qId = room.questionIds[room.questionIndex];
+      const qOrder = room.questionOrders[room.questionIndex];
+      const question = buildTriviaQuestionFromSync(qId, qOrder);
+      if (!question) return;
+
+      const nextHost: MultiplayerPlayerSlot =
+        room.host.answeredIndex === -1
+          ? { ...room.host, answeredIndex: -2, answeredAtMs: 0 }
+          : room.host;
+      const nextGuest: MultiplayerPlayerSlot =
+        room.guest.answeredIndex === -1
+          ? { ...room.guest, answeredIndex: -2, answeredAtMs: 0 }
+          : room.guest;
+
+      const resolvedHost = resolveSingleSlotRound(nextHost, question);
+      const resolvedGuest = resolveSingleSlotRound(nextGuest, question);
+
+      tx.update(ref, {
+        phase: 'REVEAL',
+        host: resolvedHost,
+        guest: resolvedGuest,
+        revealCorrectIndex: question.correctIndex,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function advanceNextOrFinalizeMatch(roomCode: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'REVEAL') return;
+
+      const qId = room.questionIds[room.questionIndex];
+      const qOrder = room.questionOrders[room.questionIndex];
+      const currentQuestion = buildTriviaQuestionFromSync(qId, qOrder);
+      const isTrapFailure = Boolean(currentQuestion?.isTrapWarning);
+      const isEarlyFailure = room.questionIndex <= GAME_CONFIG.EARLY_DEFEAT_LAST_QUESTION_INDEX;
+
+      const hostZero = room.host.hearts <= 0;
+      const guestZero = room.guest.hearts <= 0;
+
+      // Case 1: One or both players hit 0 hearts -> resolve loser & PUNISHMENT (unless completely tied at 0 hearts)
+      if (hostZero || guestZero) {
+        let winnerUid = '';
+        let loserUid = '';
+
+        if (hostZero && !guestZero) {
+          winnerUid = room.guestUid;
+          loserUid = room.hostUid;
+        } else if (guestZero && !hostZero) {
+          winnerUid = room.hostUid;
+          loserUid = room.guestUid;
+        } else {
+          // Both ran out on the same question: higher correctCount or higher score wins; if dead equal -> tie
+          if (room.host.correctCount !== room.guest.correctCount) {
+            const hostWins = room.host.correctCount > room.guest.correctCount;
+            winnerUid = hostWins ? room.hostUid : room.guestUid;
+            loserUid = hostWins ? room.guestUid : room.hostUid;
+          } else if (room.host.score !== room.guest.score) {
+            const hostWins = room.host.score > room.guest.score;
+            winnerUid = hostWins ? room.hostUid : room.guestUid;
+            loserUid = hostWins ? room.guestUid : room.hostUid;
+          } else {
+            tx.update(ref, {
+              phase: 'SUMMARY',
+              host: room.host,
+              guest: room.guest,
+              winnerUid: '',
+              loserUid: '',
+              endReason: 'COMPLETED_TIE',
+              settlement: {
+                targetPunishHits: 0,
+                loserHeartsRemaining: 0,
+                winnerHeartsRemaining: 0,
+                loserCorrectCount: room.guest.correctCount,
+                winnerCorrectCount: room.host.correctCount,
+                failedQuestionIndex: room.questionIndex,
+                isTrapFailure,
+                isEarlyFailure,
+                isUltimateDefeat: false,
+                ultimateReason: 'BOTH_CLEAR_TIE',
+              },
+              punishHits: 0,
+              punishLog: [],
+              updatedAt: serverTimestamp(),
+            });
+            return;
+          }
+        }
+
+        const isUltimate = isTrapFailure || isEarlyFailure;
+        const targetHits = isUltimate
+          ? GAME_CONFIG.ULTIMATE_PUNISH_HITS
+          : GAME_CONFIG.MAX_PUNISH_HITS;
+        const winnerSlot = winnerUid === room.hostUid ? room.host : room.guest;
+        const loserSlot = loserUid === room.hostUid ? room.host : room.guest;
+
+        tx.update(ref, {
+          phase: 'PUNISHMENT',
+          host: room.host,
+          guest: room.guest,
+          winnerUid,
+          loserUid,
+          endReason: 'HEARTS_DEPLETED',
+          settlement: {
+            targetPunishHits: targetHits,
+            loserHeartsRemaining: loserSlot.hearts,
+            winnerHeartsRemaining: winnerSlot.hearts,
+            loserCorrectCount: loserSlot.correctCount,
+            winnerCorrectCount: winnerSlot.correctCount,
+            failedQuestionIndex: room.questionIndex,
+            isTrapFailure,
+            isEarlyFailure,
+            isUltimateDefeat: isUltimate,
+            ultimateReason: isTrapFailure ? 'TRAP_DEFEAT' : isEarlyFailure ? 'EARLY_DEFEAT' : '',
+          },
+          punishHits: 0,
+          punishLog: [],
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+
+      // Case 2: Both have hearts remaining and there are more questions left
+      if (room.questionIndex < GAME_CONFIG.QUESTIONS_PER_MATCH - 1) {
+        const nextHost: MultiplayerPlayerSlot = {
+          ...room.host,
+          answeredIndex: -1,
+          answeredAtMs: 0,
+          questionDurationMs: getProtagonistQuestionDurationMs(
+            room.baseQuestionTimeMs,
+            room.host.protagonistId,
+          ),
+          scoreMultiplier: 1,
+          lastScoreDelta: 0,
+          lastOutcomeTag: '',
+        };
+        const nextGuest: MultiplayerPlayerSlot = {
+          ...room.guest,
+          answeredIndex: -1,
+          answeredAtMs: 0,
+          questionDurationMs: getProtagonistQuestionDurationMs(
+            room.baseQuestionTimeMs,
+            room.guest.protagonistId,
+          ),
+          scoreMultiplier: 1,
+          lastScoreDelta: 0,
+          lastOutcomeTag: '',
+        };
+
+        tx.update(ref, {
+          phase: 'QUESTION',
+          questionIndex: room.questionIndex + 1,
+          questionStartedAtMs: Date.now(),
+          host: nextHost,
+          guest: nextGuest,
+          revealCorrectIndex: -1,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+
+      // Case 3: All 10 questions completed without anyone running out of hearts
+      // Both got same correctCount (including both getting 10/10) -> TIE!
+      if (room.host.correctCount === room.guest.correctCount) {
+        tx.update(ref, {
+          phase: 'SUMMARY',
+          host: room.host,
+          guest: room.guest,
+          winnerUid: '',
+          loserUid: '',
+          endReason: 'COMPLETED_TIE',
+          settlement: {
+            targetPunishHits: 0,
+            loserHeartsRemaining: room.guest.hearts,
+            winnerHeartsRemaining: room.host.hearts,
+            loserCorrectCount: room.guest.correctCount,
+            winnerCorrectCount: room.host.correctCount,
+            failedQuestionIndex: -1,
+            isTrapFailure: false,
+            isEarlyFailure: false,
+            isUltimateDefeat: false,
+            ultimateReason: 'BOTH_CLEAR_TIE',
+          },
+          punishHits: 0,
+          punishLog: [],
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+
+      // Neither ran out of hearts, but one answered more questions correctly -> winner by accuracy (no spank punishment)
+      const hostWins = room.host.correctCount > room.guest.correctCount;
+      const winnerUid = hostWins ? room.hostUid : room.guestUid;
+      const loserUid = hostWins ? room.guestUid : room.hostUid;
+      const winnerSlot = hostWins ? room.host : room.guest;
+      const loserSlot = hostWins ? room.guest : room.host;
+
+      tx.update(ref, {
+        phase: 'SUMMARY',
+        host: room.host,
+        guest: room.guest,
+        winnerUid,
+        loserUid,
+        endReason: 'COMPLETED_SCORE',
+        settlement: {
+          targetPunishHits: 0,
+          loserHeartsRemaining: loserSlot.hearts,
+          winnerHeartsRemaining: winnerSlot.hearts,
+          loserCorrectCount: loserSlot.correctCount,
+          winnerCorrectCount: winnerSlot.correctCount,
+          failedQuestionIndex: -1,
+          isTrapFailure: false,
+          isEarlyFailure: false,
+          isUltimateDefeat: false,
+          ultimateReason: 'SCORE_TIEBREAK',
+        },
+        punishHits: 0,
+        punishLog: [],
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function deliverMultiplayerPunishStrike(
+  roomCode: string,
+  line: string,
+): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'PUNISHMENT') return;
+      if (room.punishHits >= room.settlement.targetPunishHits) return;
+
+      const nextHits = room.punishHits + 1;
+      const safeLine = line.trim().slice(0, 120) || '「啪！」清脆一掌落下！';
+      const nextLog = [...room.punishLog, safeLine].slice(0, 20);
+
+      tx.update(ref, {
+        punishHits: nextHits,
+        punishLog: nextLog,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function completeMultiplayerPunishment(roomCode: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'PUNISHMENT') return;
+      if (room.punishHits < room.settlement.targetPunishHits) return;
+
+      tx.update(ref, {
+        phase: 'SUMMARY',
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function forfeitMultiplayerMatch(roomCode: string, uid: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (!['COUNTDOWN', 'QUESTION', 'REVEAL'].includes(room.phase)) return;
+
+      const isHost = room.hostUid === uid;
+      const winnerUid = isHost ? room.guestUid : room.hostUid;
+      const loserUid = isHost ? room.hostUid : room.guestUid;
+      const winnerSlot = isHost ? room.guest : room.host;
+      const loserSlot = isHost ? room.host : room.guest;
+
+      tx.update(ref, {
+        phase: 'SUMMARY',
+        host: room.host,
+        guest: room.guest,
+        winnerUid,
+        loserUid,
+        endReason: 'FORFEIT',
+        settlement: {
+          targetPunishHits: 0,
+          loserHeartsRemaining: loserSlot.hearts,
+          winnerHeartsRemaining: winnerSlot.hearts,
+          loserCorrectCount: loserSlot.correctCount,
+          winnerCorrectCount: winnerSlot.correctCount,
+          failedQuestionIndex: room.questionIndex,
+          isTrapFailure: false,
+          isEarlyFailure: false,
+          isUltimateDefeat: false,
+          ultimateReason: '',
+        },
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}

@@ -1,0 +1,343 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net: Deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidProtagonistId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 32 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 8 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidPresence(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'protagonistId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'protagonistId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+        && isValidProtagonistId(data.protagonistId)
+        && data.status in ['LOBBY', 'MATCHING', 'IN_MATCH']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasPlayerSlotKeys(s) {
+      return s is map
+        && s.keys().hasAll([
+          'name', 'socialHandle', 'protagonistId', 'hearts', 'score', 'correctCount',
+          'streak', 'maxStreak', 'answeredIndex', 'answeredAtMs',
+          'questionDurationMs', 'activeSkillUsed', 'shieldUsed', 'healUsed',
+          'scoreMultiplier', 'lastScoreDelta', 'lastOutcomeTag'
+        ])
+        && s.keys().hasOnly([
+          'name', 'socialHandle', 'protagonistId', 'hearts', 'score', 'correctCount',
+          'streak', 'maxStreak', 'answeredIndex', 'answeredAtMs',
+          'questionDurationMs', 'activeSkillUsed', 'shieldUsed', 'healUsed',
+          'scoreMultiplier', 'lastScoreDelta', 'lastOutcomeTag'
+        ]);
+    }
+
+    function isValidActiveSlot(s, baseTimeMs) {
+      return hasPlayerSlotKeys(s)
+        && s.name is string && s.name.size() >= 1 && s.name.size() <= 32
+        && s.socialHandle is string && s.socialHandle.size() <= 32
+        && isValidProtagonistId(s.protagonistId)
+        && s.hearts is int && s.hearts >= 0 && s.hearts <= 2
+        && s.score is int && s.score >= 0 && s.score <= 1000000
+        && s.correctCount is int && s.correctCount >= 0 && s.correctCount <= 10
+        && s.streak is int && s.streak >= 0 && s.streak <= 10
+        && s.maxStreak is int && s.maxStreak >= 0 && s.maxStreak <= 10
+        && s.answeredIndex is int && s.answeredIndex >= -2 && s.answeredIndex <= 3
+        && s.answeredAtMs is int && s.answeredAtMs >= 0
+        && s.questionDurationMs is int && s.questionDurationMs >= baseTimeMs && s.questionDurationMs <= baseTimeMs + 3000
+        && s.activeSkillUsed is bool
+        && s.shieldUsed is bool
+        && s.healUsed is bool
+        && s.scoreMultiplier is int && s.scoreMultiplier in [1, 2]
+        && s.lastScoreDelta is int && s.lastScoreDelta >= 0 && s.lastScoreDelta <= 100000
+        && s.lastOutcomeTag is string && s.lastOutcomeTag.size() <= 32;
+    }
+
+    function isValidEmptySlot(s) {
+      return hasPlayerSlotKeys(s)
+        && s.name == ''
+        && s.socialHandle == ''
+        && s.protagonistId == ''
+        && s.hearts == 2
+        && s.score == 0
+        && s.correctCount == 0
+        && s.streak == 0
+        && s.maxStreak == 0
+        && s.answeredIndex == -1
+        && s.answeredAtMs == 0
+        && s.questionDurationMs == 0
+        && s.activeSkillUsed == false
+        && s.shieldUsed == false
+        && s.healUsed == false
+        && s.scoreMultiplier == 1
+        && s.lastScoreDelta == 0
+        && s.lastOutcomeTag == '';
+    }
+
+    function isValidSettlement(st) {
+      return st is map
+        && st.keys().hasAll([
+          'targetPunishHits', 'loserHeartsRemaining', 'winnerHeartsRemaining',
+          'loserCorrectCount', 'winnerCorrectCount', 'failedQuestionIndex',
+          'isTrapFailure', 'isEarlyFailure', 'isUltimateDefeat', 'ultimateReason'
+        ])
+        && st.keys().hasOnly([
+          'targetPunishHits', 'loserHeartsRemaining', 'winnerHeartsRemaining',
+          'loserCorrectCount', 'winnerCorrectCount', 'failedQuestionIndex',
+          'isTrapFailure', 'isEarlyFailure', 'isUltimateDefeat', 'ultimateReason'
+        ])
+        && st.targetPunishHits is int && st.targetPunishHits in [0, 5, 8]
+        && st.loserHeartsRemaining is int && st.loserHeartsRemaining >= 0 && st.loserHeartsRemaining <= 2
+        && st.winnerHeartsRemaining is int && st.winnerHeartsRemaining >= 0 && st.winnerHeartsRemaining <= 2
+        && st.loserCorrectCount is int && st.loserCorrectCount >= 0 && st.loserCorrectCount <= 10
+        && st.winnerCorrectCount is int && st.winnerCorrectCount >= 0 && st.winnerCorrectCount <= 10
+        && st.failedQuestionIndex is int && st.failedQuestionIndex >= -1 && st.failedQuestionIndex <= 9
+        && st.isTrapFailure is bool
+        && st.isEarlyFailure is bool
+        && st.isUltimateDefeat is bool
+        && st.ultimateReason in ['', 'EARLY_DEFEAT', 'TRAP_DEFEAT', 'BOTH_CLEAR_TIE', 'SCORE_TIEBREAK'];
+    }
+
+    function isValidRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'code', 'isPublic', 'baseQuestionTimeMs', 'difficultyStage', 'phase', 'roundNumber',
+          'hostUid', 'guestUid', 'host', 'guest',
+          'questionIds', 'questionOrders', 'questionIndex', 'questionStartedAtMs',
+          'revealCorrectIndex', 'winnerUid', 'loserUid', 'endReason',
+          'settlement', 'punishHits', 'punishLog', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'isPublic', 'baseQuestionTimeMs', 'difficultyStage', 'phase', 'roundNumber',
+          'hostUid', 'guestUid', 'host', 'guest',
+          'questionIds', 'questionOrders', 'questionIndex', 'questionStartedAtMs',
+          'revealCorrectIndex', 'winnerUid', 'loserUid', 'endReason',
+          'settlement', 'punishHits', 'punishLog', 'createdAt', 'updatedAt'
+        ])
+        && data.code == roomCode
+        && isValidRoomCode(data.code)
+        && data.isPublic is bool
+        && data.baseQuestionTimeMs is int && data.baseQuestionTimeMs in [8000, 10000, 12000]
+        && data.difficultyStage is int && data.difficultyStage >= 1 && data.difficultyStage <= 11
+        && data.phase in ['WAITING', 'COUNTDOWN', 'QUESTION', 'REVEAL', 'PUNISHMENT', 'SUMMARY']
+        && data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 999
+        && isValidId(data.hostUid)
+        && isValidActiveSlot(data.host, data.baseQuestionTimeMs)
+        && ((data.guestUid == '' && isValidEmptySlot(data.guest)) || (isValidId(data.guestUid) && isValidActiveSlot(data.guest, data.baseQuestionTimeMs)))
+        && data.questionIds is list && data.questionIds.size() == 10
+        && data.questionIds[0] is string && data.questionIds[0].size() >= 1 && data.questionIds[0].size() <= 40
+        && data.questionOrders is list && data.questionOrders.size() == 10
+        && data.questionOrders[0] is string && data.questionOrders[0].size() >= 7 && data.questionOrders[0].size() <= 10
+        && data.questionIndex is int && data.questionIndex >= 0 && data.questionIndex <= 9
+        && data.questionStartedAtMs is int && data.questionStartedAtMs >= 0
+        && data.revealCorrectIndex is int && data.revealCorrectIndex >= -1 && data.revealCorrectIndex <= 3
+        && data.winnerUid is string && data.winnerUid.size() <= 64
+        && data.loserUid is string && data.loserUid.size() <= 64
+        && data.endReason in ['', 'HEARTS_DEPLETED', 'COMPLETED_TIE', 'COMPLETED_SCORE', 'FORFEIT']
+        && isValidSettlement(data.settlement)
+        && data.punishHits is int && data.punishHits >= 0 && data.punishHits <= 8
+        && data.punishLog is list && data.punishLog.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function roomCoreImmutable() {
+      return request.resource.data.code == resource.data.code
+        && request.resource.data.isPublic == resource.data.isPublic
+        && request.resource.data.baseQuestionTimeMs == resource.data.baseQuestionTimeMs
+        && request.resource.data.difficultyStage == resource.data.difficultyStage
+        && request.resource.data.roundNumber == resource.data.roundNumber
+        && request.resource.data.hostUid == resource.data.hostUid
+        && request.resource.data.questionIds == resource.data.questionIds
+        && request.resource.data.questionOrders == resource.data.questionOrders
+        && request.resource.data.createdAt == resource.data.createdAt;
+    }
+
+    // Collection 1: Connectivity verification doc
+    match /test/{docId} {
+      allow get: if isValidDocId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Collection 2: Live online & matchmaking presence (ephemeral, zero PII)
+    match /mp_presence/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if resource.data.status in ['LOBBY', 'MATCHING', 'IN_MATCH'];
+
+      allow create: if isValidId(uid)
+        && isValidPresence(request.resource.data)
+        && request.resource.data.uid == uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isValidPresence(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'protagonistId', 'status', 'updatedAt']);
+
+      allow delete: if isValidId(uid);
+    }
+
+    // Collection 3: Real-time 1v1 10-question math battle rooms (zero PII, state-machine enforced)
+    match /mp_rooms/{roomCode} {
+      allow get: if isValidRoomCode(roomCode);
+
+      allow list: if resource.data.isPublic == true && resource.data.phase == 'WAITING';
+
+      allow create: if isValidRoomCode(roomCode)
+        && isValidRoom(request.resource.data, roomCode)
+        && request.resource.data.guestUid == ''
+        && request.resource.data.phase == 'WAITING'
+        && request.resource.data.punishHits == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidRoomCode(roomCode)
+        && roomCoreImmutable()
+        && isValidRoom(request.resource.data, roomCode)
+        && request.resource.data.updatedAt == request.time
+        && (
+          // Action 1: Guest joins an open WAITING room (must be distinct from host)
+          (
+            resource.data.phase == 'WAITING'
+            && resource.data.guestUid == ''
+            && request.resource.data.guestUid != ''
+            && request.resource.data.guestUid != resource.data.hostUid
+            && request.resource.data.phase == 'COUNTDOWN'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'guestUid', 'guest', 'phase', 'updatedAt'
+            ])
+          )
+          // Action 2: Start Question from COUNTDOWN
+          || (
+            resource.data.phase == 'COUNTDOWN'
+            && resource.data.guestUid != ''
+            && request.resource.data.phase == 'QUESTION'
+            && request.resource.data.guestUid == resource.data.guestUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'phase', 'questionStartedAtMs', 'updatedAt'
+            ])
+          )
+          // Action 3: Host activates skill or submits answer/timeout during QUESTION
+          || (
+            resource.data.phase == 'QUESTION'
+            && request.resource.data.phase == 'QUESTION'
+            && request.resource.data.guestUid == resource.data.guestUid
+            && (
+              (resource.data.host.answeredIndex == -1 && (request.resource.data.host.answeredIndex >= 0 || request.resource.data.host.answeredIndex == -2))
+              || (resource.data.host.answeredIndex == -1 && request.resource.data.host.answeredIndex == -1 && resource.data.host.activeSkillUsed == false && request.resource.data.host.activeSkillUsed == true)
+            )
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['host', 'updatedAt'])
+          )
+          // Action 4: Guest activates skill or submits answer/timeout during QUESTION
+          || (
+            resource.data.guestUid != ''
+            && resource.data.phase == 'QUESTION'
+            && request.resource.data.phase == 'QUESTION'
+            && request.resource.data.guestUid == resource.data.guestUid
+            && (
+              (resource.data.guest.answeredIndex == -1 && (request.resource.data.guest.answeredIndex >= 0 || request.resource.data.guest.answeredIndex == -2))
+              || (resource.data.guest.answeredIndex == -1 && request.resource.data.guest.answeredIndex == -1 && resource.data.guest.activeSkillUsed == false && request.resource.data.guest.activeSkillUsed == true)
+            )
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['guest', 'updatedAt'])
+          )
+          // Action 5: Reveal question scores and update hearts (QUESTION -> REVEAL)
+          || (
+            resource.data.phase == 'QUESTION'
+            && request.resource.data.phase == 'REVEAL'
+            && request.resource.data.guestUid == resource.data.guestUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'phase', 'host', 'guest', 'revealCorrectIndex', 'updatedAt'
+            ])
+          )
+          // Action 6: Advance to next question (REVEAL -> QUESTION)
+          || (
+            resource.data.phase == 'REVEAL'
+            && request.resource.data.phase == 'QUESTION'
+            && request.resource.data.questionIndex == resource.data.questionIndex + 1
+            && request.resource.data.guestUid == resource.data.guestUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'phase', 'questionIndex', 'questionStartedAtMs', 'host', 'guest', 'revealCorrectIndex', 'updatedAt'
+            ])
+          )
+          // Action 7: Finalize match (REVEAL -> PUNISHMENT | SUMMARY)
+          || (
+            resource.data.phase == 'REVEAL'
+            && request.resource.data.phase in ['PUNISHMENT', 'SUMMARY']
+            && request.resource.data.guestUid == resource.data.guestUid
+            && (
+              request.resource.data.winnerUid == ''
+              || request.resource.data.winnerUid == resource.data.hostUid
+              || request.resource.data.winnerUid == resource.data.guestUid
+            )
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'phase', 'host', 'guest', 'winnerUid', 'loserUid', 'endReason',
+              'settlement', 'punishHits', 'punishLog', 'updatedAt'
+            ])
+          )
+          // Action 8: Deliver punishment strike (PUNISHMENT)
+          || (
+            resource.data.phase == 'PUNISHMENT'
+            && request.resource.data.phase == 'PUNISHMENT'
+            && resource.data.punishHits < resource.data.settlement.targetPunishHits
+            && request.resource.data.punishHits == resource.data.punishHits + 1
+            && request.resource.data.guestUid == resource.data.guestUid
+            && request.resource.data.winnerUid == resource.data.winnerUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'punishHits', 'punishLog', 'updatedAt'
+            ])
+          )
+          // Action 9: Complete punishment into terminal SUMMARY
+          || (
+            resource.data.phase == 'PUNISHMENT'
+            && request.resource.data.phase == 'SUMMARY'
+            && resource.data.punishHits >= resource.data.settlement.targetPunishHits
+            && request.resource.data.guestUid == resource.data.guestUid
+            && request.resource.data.winnerUid == resource.data.winnerUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'phase', 'updatedAt'
+            ])
+          )
+          // Action 10: Participant forfeits mid-match (COUNTDOWN|QUESTION|REVEAL -> SUMMARY)
+          || (
+            resource.data.phase in ['COUNTDOWN', 'QUESTION', 'REVEAL']
+            && request.resource.data.phase == 'SUMMARY'
+            && (
+              request.resource.data.winnerUid == resource.data.hostUid
+              || request.resource.data.winnerUid == resource.data.guestUid
+            )
+            && request.resource.data.guestUid == resource.data.guestUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'phase', 'host', 'guest', 'winnerUid', 'loserUid', 'endReason', 'settlement', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidRoomCode(roomCode)
+        && resource.data.phase == 'WAITING'
+        && resource.data.guestUid == '';
+    }
+  }
+}

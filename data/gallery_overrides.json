@@ -1,0 +1,24 @@
+{
+  "protag_5": {
+    "SPECIAL_PUNISH": {
+      "image": "/src/assets/images/protag_5_gallery_special.png"
+    }
+  },
+  "protag_3": {
+    "SPECIAL_PUNISH": {
+      "image": "/src/assets/images/protag_3_gallery_special.png",
+      "cx": 125,
+      "cy": 325
+    },
+    "AWKWARD": {
+      "image": "/src/assets/images/punish_rear_protag3_1796411374734.jpg"
+    }
+  },
+  "protag_4": {
+    "SPECIAL_PUNISH": {
+      "image": "/src/assets/images/protag_4_gallery_special.png",
+      "cx": 141,
+      "cy": 336
+    }
+  }
+}

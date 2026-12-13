@@ -1,0 +1,562 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Globe,
+  Lock,
+  Play,
+  Plus,
+  Sparkles,
+  Swords,
+  Timer,
+  Users,
+  X,
+} from 'lucide-react';
+import { PROTAGONIST_ROLES } from '../clientAssets';
+import { GAME_CONFIG, getProtagonistAbility } from '../shared/gameData';
+import {
+  resolveProtagonistWithOverrides,
+  type AllAssetOverrides,
+} from '../utils/customAssets';
+import {
+  createMatchRoom,
+  joinMatchRoom,
+  leaveWaitingRoom,
+  MULTIPLAYER_PRESETS,
+  quickMatchOrCreateRoom,
+  subscribeOnlinePresence,
+  subscribeWaitingRooms,
+  upsertPresence,
+  type MultiplayerPresence,
+  type MultiplayerPreset,
+  type MultiplayerRoom,
+} from '../utils/firebaseMultiplayer';
+
+interface MultiplayerLobbyViewProps {
+  sessionUid: string;
+  playerName: string;
+  playerSocialHandle?: string;
+  selectedProtagonistId: string;
+  onSelectProtagonist: (protagonistId: string) => void;
+  assetOverrides: AllAssetOverrides;
+  activeWaitingRoom: MultiplayerRoom | null;
+  onRoomJoined: (room: MultiplayerRoom) => void;
+  onRoomCancelled: () => void;
+  onBackToSolo: () => void;
+}
+
+export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
+  sessionUid,
+  playerName,
+  playerSocialHandle = '',
+  selectedProtagonistId,
+  onSelectProtagonist,
+  assetOverrides,
+  activeWaitingRoom,
+  onRoomJoined,
+  onRoomCancelled,
+  onBackToSolo,
+}) => {
+  const [selectedPreset, setSelectedPreset] = useState<MultiplayerPreset>(MULTIPLAYER_PRESETS[0]);
+  const [isPublicRoom, setIsPublicRoom] = useState<boolean>(true);
+  const [joinCode, setJoinCode] = useState<string>('');
+  const [onlinePlayers, setOnlinePlayers] = useState<MultiplayerPresence[]>([]);
+  const [waitingRooms, setWaitingRooms] = useState<MultiplayerRoom[]>([]);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState<boolean>(false);
+
+  useEffect(() => {
+    const status = activeWaitingRoom ? 'MATCHING' : 'LOBBY';
+    void upsertPresence(sessionUid, playerName, selectedProtagonistId, status).catch(() => {});
+    const timer = window.setInterval(() => {
+      void upsertPresence(sessionUid, playerName, selectedProtagonistId, status).catch(() => {});
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [sessionUid, playerName, selectedProtagonistId, activeWaitingRoom]);
+
+  useEffect(() => {
+    const unsubPresence = subscribeOnlinePresence(setOnlinePlayers);
+    const unsubRooms = subscribeWaitingRooms(setWaitingRooms);
+    return () => {
+      unsubPresence();
+      unsubRooms();
+    };
+  }, []);
+
+  const handleQuickMatch = async () => {
+    setErrorMsg(null);
+    setBusyAction('QUICK');
+    try {
+      const { room } = await quickMatchOrCreateRoom({
+        uid: sessionUid,
+        displayName: playerName,
+        socialHandle: playerSocialHandle,
+        protagonistId: selectedProtagonistId,
+        preset: selectedPreset,
+      });
+      onRoomJoined(room);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '快速配對失敗，請稍後再試');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCreateRoom = async () => {
+    setErrorMsg(null);
+    setBusyAction('CREATE');
+    try {
+      const room = await createMatchRoom({
+        hostUid: sessionUid,
+        hostName: playerName,
+        hostSocialHandle: playerSocialHandle,
+        hostProtagonistId: selectedProtagonistId,
+        isPublic: isPublicRoom,
+        preset: selectedPreset,
+      });
+      onRoomJoined(room);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '建立對戰房失敗，請稍後再試');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleJoinCode = async (targetCode?: string) => {
+    const code = (targetCode ?? joinCode).trim().toUpperCase();
+    if (code.length < 4) {
+      setErrorMsg('請輸入完整的房間代碼。');
+      return;
+    }
+    setErrorMsg(null);
+    setBusyAction(`JOIN_${code}`);
+    try {
+      const room = await joinMatchRoom({
+        roomCode: code,
+        guestUid: sessionUid,
+        guestName: playerName,
+        guestSocialHandle: playerSocialHandle,
+        guestProtagonistId: selectedProtagonistId,
+      });
+      onRoomJoined(room);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '加入房間失敗，請確認房號');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCancelWaitingRoom = async () => {
+    if (!activeWaitingRoom) return;
+    setBusyAction('CANCEL');
+    try {
+      await leaveWaitingRoom(activeWaitingRoom.code, sessionUid);
+    } finally {
+      setBusyAction(null);
+      onRoomCancelled();
+    }
+  };
+
+  const handleCopyRoomCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const selectedAbility = getProtagonistAbility(selectedProtagonistId);
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 px-4 pt-6">
+      {/* Header Banner */}
+      <section className="rounded-2xl border border-slate-700/80 bg-[#162038] p-6 shadow-xl">
+        <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+          <div>
+            <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 rounded bg-sky-500/15 px-2.5 py-0.5 font-bold text-sky-300 border border-sky-400/30">
+                <Swords className="h-3.5 w-3.5" />
+                <span>1v1 真人即時連線對戰</span>
+              </span>
+              <span className="text-slate-400">
+                固定 {GAME_CONFIG.QUESTIONS_PER_MATCH} 題 · 每人 {GAME_CONFIG.INITIAL_HEARTS} 顆愛心
+              </span>
+            </div>
+            <h2 className="text-2xl font-black text-white">雙人國小數學即時對決大廳</h2>
+            <p className="mt-1 text-sm text-slate-300">
+              愛心先用完的一方落敗並依規則進入打屁股／終極打屁股懲罰；若 10 題作答完雙方答對題數相同（如十題全對）則判定平手免罰！
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToSolo}
+            className="self-start rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2 text-xs font-bold text-slate-200 transition-colors hover:bg-slate-700 md:self-auto"
+          >
+            返回單人關卡大廳
+          </button>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3">
+          <div className="rounded-xl border border-slate-700/70 bg-[#0E1629] px-3.5 py-2.5">
+            <div className="text-xs font-bold text-amber-300">獨立倒數與技能連動</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+              「疾風裕度 +2 秒」與「冷靜凍結 +3 秒」皆只增加發動者本人的作答時間（最多 +3 秒），不影響對手倒數節奏。
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-700/70 bg-[#0E1629] px-3.5 py-2.5">
+            <div className="text-xs font-bold text-rose-300">愛心先歸零進入懲罰</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+              第 6 題前（含第 6 題）或誤觸紅框警示題敗北進入終極打屁股；第 7 題後敗北進入打屁股並檢視錯題詳解。
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-700/70 bg-[#0E1629] px-3.5 py-2.5">
+            <div className="text-xs font-bold text-emerald-300">十題全對雙方平手</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+              若 10 題結束雙方皆保住愛心且答對題數相同（如雙雙十題全對），立刻判定平手且無人受罰！
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {errorMsg && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/60 px-4 py-3 text-sm font-bold text-rose-200">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="rounded-lg border border-rose-400/50 bg-rose-900/60 px-2.5 py-1 text-xs text-rose-100 hover:bg-rose-800"
+          >
+            關閉
+          </button>
+        </div>
+      )}
+
+      {activeWaitingRoom && activeWaitingRoom.phase === 'WAITING' ? (
+        <section className="rounded-2xl border-2 border-amber-400/70 bg-[#162038] p-6 shadow-2xl">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div>
+              <div className="mb-1.5 flex items-center gap-2 text-xs font-bold text-amber-300">
+                {activeWaitingRoom.isPublic ? (
+                  <>
+                    <Globe className="h-4 w-4" />
+                    <span>公開房間已就緒，正在等待挑戰者加入⋯⋯</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="h-4 w-4" />
+                    <span>私人房間已建立，請將房間代碼分享給對手</span>
+                  </>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <span className="rounded-xl border border-amber-400/50 bg-[#0B1221] px-4 py-1.5 font-mono-num text-3xl font-black tracking-widest text-amber-300">
+                  {activeWaitingRoom.code}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyRoomCode(activeWaitingRoom.code)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-bold text-white hover:border-amber-400"
+                >
+                  {copiedCode ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>已複製房號</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>複製代碼</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="mt-2 text-xs text-slate-300">
+                {Math.round(activeWaitingRoom.baseQuestionTimeMs / 1000)} 秒一題 · 房主{' '}
+                {activeWaitingRoom.host.name}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCancelWaitingRoom}
+              disabled={busyAction === 'CANCEL'}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/60 bg-rose-950/60 px-4 py-2.5 text-xs font-bold text-rose-200 hover:bg-rose-900/70 disabled:opacity-50"
+            >
+              <X className="h-4 w-4" />
+              <span>取消並解散房間</span>
+            </button>
+          </div>
+        </section>
+      ) : (
+        <>
+          {/* Step 1: Protagonist Selection */}
+          <section className="rounded-2xl border border-slate-700/80 bg-[#162038] p-5 shadow-xl">
+            <div className="mb-3 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+              <div>
+                <h3 className="flex items-center gap-1.5 text-base font-black text-white">
+                  <Sparkles className="h-4 w-4 text-amber-400" />
+                  <span>1. 選擇連線出戰主角（全 {PROTAGONIST_ROLES.length} 位自由選用）</span>
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-300">
+                  目前技能：<span className="font-bold text-sky-300">{selectedAbility.name}</span>（
+                  {selectedAbility.shortLabel}）
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-slate-400">出戰暱稱：{playerName}</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              {PROTAGONIST_ROLES.map((baseRole) => {
+                const role = resolveProtagonistWithOverrides(baseRole, assetOverrides);
+                const ability = getProtagonistAbility(role.id);
+                const isSelected = role.id === selectedProtagonistId;
+                return (
+                  <button
+                    key={role.id}
+                    type="button"
+                    onClick={() => onSelectProtagonist(role.id)}
+                    className={`flex flex-col gap-1.5 rounded-xl border p-2 text-left transition-all ${
+                      isSelected
+                        ? 'border-amber-400 bg-amber-400/15 ring-2 ring-amber-400/30'
+                        : 'border-slate-700/80 bg-[#0E1629] hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <img
+                        src={role.avatar}
+                        alt={role.name}
+                        referrerPolicy="no-referrer"
+                        className={`h-12 w-10 shrink-0 rounded-lg border border-slate-700 object-cover ${role.avatarClass}`}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-black text-white">{role.name}</div>
+                        <div className="truncate text-[10px] font-bold text-sky-300">
+                          {ability.name}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="line-clamp-2 text-[10px] leading-tight text-slate-300">
+                      {ability.shortLabel}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Step 2: Preset & Actions */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <section className="space-y-4 rounded-2xl border border-slate-700/80 bg-[#162038] p-5 shadow-xl lg:col-span-7">
+              <h3 className="flex items-center gap-1.5 text-base font-black text-white">
+                <Timer className="h-4 w-4 text-emerald-400" />
+                <span>2. 選擇幾秒一題並開房／快速配對</span>
+              </h3>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {MULTIPLAYER_PRESETS.map((preset) => {
+                  const isActive = preset.id === selectedPreset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setSelectedPreset(preset)}
+                      className={`rounded-xl border px-3 py-3 text-center transition-all ${
+                        isActive
+                          ? 'border-emerald-400 bg-emerald-500/15 ring-2 ring-emerald-400/25'
+                          : 'border-slate-700/80 bg-[#0E1629] hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="text-sm font-black text-white">{preset.label}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="border-t border-slate-800 pt-3">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={isPublicRoom}
+                    onChange={(e) => setIsPublicRoom(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 text-amber-400 focus:ring-amber-400"
+                  />
+                  <span>公開房間（顯示在大廳公開待戰列表供其他人接受挑戰）</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={handleQuickMatch}
+                  disabled={busyAction !== null}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-3 text-sm font-black text-slate-950 shadow-lg transition-colors hover:bg-amber-300 disabled:opacity-50"
+                >
+                  <Play className="h-4 w-4" />
+                  <span>{busyAction === 'QUICK' ? '正在配對中⋯⋯' : '一鍵快速配對'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateRoom}
+                  disabled={busyAction !== null}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 py-3 text-sm font-black text-slate-950 shadow-lg transition-colors hover:bg-emerald-300 disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>
+                    {busyAction === 'CREATE'
+                      ? '建立房間中⋯⋯'
+                      : isPublicRoom
+                        ? '建立公開對戰房'
+                        : '建立私人房（取得房號）'}
+                  </span>
+                </button>
+              </div>
+            </section>
+
+            {/* Join by Code */}
+            <section className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-700/80 bg-[#162038] p-5 shadow-xl lg:col-span-5">
+              <div>
+                <h3 className="text-base font-black text-white">輸入房號加入好友對戰</h3>
+                <p className="mt-1 text-xs text-slate-300">
+                  向朋友索取 6 碼房間代碼（不分大小寫），輸入後立即展開 10 題限時對決。
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <input
+                    type="text"
+                    value={joinCode}
+                    onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 8))}
+                    placeholder="輸入 6 碼房號"
+                    className="flex-1 rounded-xl border border-slate-700 bg-[#0B1221] px-3.5 py-2.5 font-mono text-sm font-bold tracking-widest text-white uppercase placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleJoinCode()}
+                    disabled={busyAction !== null || joinCode.trim().length < 4}
+                    className="rounded-xl bg-sky-400 px-4 py-2.5 text-xs font-black text-slate-950 transition-colors hover:bg-sky-300 disabled:opacity-40"
+                  >
+                    加入房間
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-slate-700/70 bg-[#0E1629] px-4 py-3">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+                  <Users className="h-4 w-4 text-emerald-400" />
+                  <span>目前大廳活躍挑戰者</span>
+                </div>
+                <span className="font-mono-num text-sm font-black text-emerald-300 tabular-nums">
+                  {onlinePlayers.length} 人
+                </span>
+              </div>
+            </section>
+          </div>
+
+          {/* Open Waiting Rooms & Online Players */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <section className="rounded-2xl border border-slate-700/80 bg-[#162038] p-5 shadow-xl lg:col-span-8">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-sm font-black text-white">公開待戰房間列表</h3>
+                <span className="font-mono-num text-xs text-slate-400 tabular-nums">
+                  共 {waitingRooms.length} 間等待中
+                </span>
+              </div>
+
+              {waitingRooms.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-700 bg-[#0E1629] p-6 text-center text-xs text-slate-400">
+                  目前沒有公開等待中的房間，點擊上方「建立公開對戰房」或「一鍵快速配對」搶先開局！
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {waitingRooms.map((room) => {
+                    const hostRole = resolveProtagonistWithOverrides(
+                      PROTAGONIST_ROLES.find((r) => r.id === room.host.protagonistId) ??
+                        PROTAGONIST_ROLES[0],
+                      assetOverrides,
+                    );
+                    const isSelfHost = room.hostUid === sessionUid;
+                    return (
+                      <div
+                        key={room.code}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-700/70 bg-[#0E1629] p-3.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <img
+                            src={hostRole.avatar}
+                            alt={room.host.name}
+                            referrerPolicy="no-referrer"
+                            className={`h-12 w-11 shrink-0 rounded-lg border border-slate-700 object-cover ${hostRole.avatarClass}`}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-xs font-black text-amber-300">
+                                #{room.code}
+                              </span>
+                              <span className="truncate text-xs font-bold text-white">
+                                {room.host.name}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 font-mono-num text-[11px] text-slate-400 tabular-nums">
+                              {Math.round(room.baseQuestionTimeMs / 1000)} 秒一題
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isSelfHost || busyAction !== null}
+                          onClick={() => handleJoinCode(room.code)}
+                          className="shrink-0 rounded-xl bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:opacity-40"
+                        >
+                          {isSelfHost ? '你的房間' : '接受挑戰'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-2xl border border-slate-700/80 bg-[#162038] p-5 shadow-xl lg:col-span-4">
+              <h3 className="mb-3 text-sm font-black text-white">近期在線挑戰者</h3>
+              {onlinePlayers.length === 0 ? (
+                <p className="text-xs text-slate-400">暫無其他在線玩家。</p>
+              ) : (
+                <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                  {onlinePlayers.map((p) => {
+                    const role = PROTAGONIST_ROLES.find((r) => r.id === p.protagonistId);
+                    const statusLabel =
+                      p.status === 'IN_MATCH'
+                        ? '對戰中'
+                        : p.status === 'MATCHING'
+                          ? '配對中'
+                          : '大廳中';
+                    return (
+                      <div
+                        key={p.uid}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-700/70 bg-[#0E1629] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="block truncate font-bold text-white">
+                            {p.displayName}
+                            {p.uid === sessionUid ? '（你）' : ''}
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {role?.name ?? '主角'}
+                          </span>
+                        </div>
+                        <span className="shrink-0 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-300">
+                          {statusLabel}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
