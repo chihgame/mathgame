@@ -2447,6 +2447,10 @@ export default function App() {
                 const canStartStage =
                   isUnlocked && !isSelectedDefeated && !allProtagonistsDefeated;
 
+                const ultimateCount = stats.ultimateSpankedByBoss ?? 0;
+                const hasAnyRecord =
+                  stats.wins > 0 || stats.spankedByBoss > 0 || ultimateCount > 0;
+
                 let leftLabel = '尚未挑戰';
                 let leftStyle = 'bg-slate-900/85 text-slate-300 border border-slate-700/80';
                 if (!isUnlocked) {
@@ -2455,12 +2459,12 @@ export default function App() {
                 } else if (isClearedInCurrentRun) {
                   leftLabel = '本輪已通關';
                   leftStyle = 'bg-emerald-500 text-slate-950';
-                } else if (stats.wins > 0 || stats.losses > 0) {
-                  leftLabel = `${stats.wins}勝 ${stats.losses}敗`;
-                  leftStyle =
-                    stats.wins >= stats.losses
-                      ? 'bg-sky-400 text-slate-950'
-                      : 'bg-slate-800/95 text-rose-300 border border-rose-500/50';
+                } else if (stats.spankedByBoss > 0 && stats.wins === 0) {
+                  leftLabel = '曾被打屁股';
+                  leftStyle = 'bg-rose-500/90 text-white';
+                } else if (stats.wins > 0) {
+                  leftLabel = '曾通關';
+                  leftStyle = 'bg-sky-400 text-slate-950';
                 }
 
                 return (
@@ -2493,10 +2497,25 @@ export default function App() {
                           每題 {stageSec} 秒
                         </div>
 
-                        {!isUnlocked && reqBoss && (
-                          <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-slate-950/85 px-3 py-2 text-xs font-bold text-slate-200 backdrop-blur-sm">
-                            <Lock className="h-3.5 w-3.5 text-amber-400" />
-                            <span>通過第 {reqBoss.stageNumber} 關「{reqBoss.name}」後開放</span>
+                        {(isUnlocked || hasAnyRecord || Boolean(!isUnlocked && reqBoss)) && (
+                          <div className="absolute inset-x-0 bottom-0 space-y-1 border-t border-slate-800/80 bg-slate-950/85 px-2.5 py-2 backdrop-blur-sm">
+                            {(isUnlocked || hasAnyRecord) && (
+                              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono-num text-[10px] font-bold leading-tight tabular-nums">
+                                <span className="text-emerald-300">通關 {stats.wins} 次</span>
+                                <span className="text-rose-300">
+                                  被打屁股 {stats.spankedByBoss} 次
+                                </span>
+                                <span className="text-fuchsia-300">
+                                  終極懲罰 {ultimateCount} 次
+                                </span>
+                              </div>
+                            )}
+                            {!isUnlocked && reqBoss && (
+                              <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold text-slate-200">
+                                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                                <span>通過第 {reqBoss.stageNumber} 關「{reqBoss.name}」後開放</span>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
