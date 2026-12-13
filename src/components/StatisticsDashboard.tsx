@@ -452,7 +452,8 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                   <th className="py-2 px-2 font-bold">懲罰狀態</th>
                   <th className="py-2 px-2 font-bold">被誰打屁股／打誰屁股</th>
                   <th className="py-2 px-2 text-right font-bold">剩餘愛心數</th>
-                  <th className="py-2 pl-2 font-bold">測驗評語</th>
+                  <th className="py-2 px-2 font-bold">測驗評語</th>
+                  <th className="py-2 pl-2 font-bold">失敗題目</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -515,8 +516,14 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                     <td className="py-2.5 px-2 text-right font-mono-num font-bold text-rose-300">
                       {log.cashAfter} 顆
                     </td>
-                    <td className="max-w-xs truncate py-2.5 pl-2 text-[11px] text-slate-300" title={log.tauntComment}>
+                    <td className="max-w-[200px] truncate py-2.5 px-2 text-[11px] text-slate-300" title={log.tauntComment}>
                       {log.tauntComment || '—'}
+                    </td>
+                    <td
+                      className="min-w-[220px] max-w-sm whitespace-normal py-2.5 pl-2 text-[11px] leading-relaxed text-rose-200/90"
+                      title={log.failedQuestions}
+                    >
+                      {log.failedQuestions || '—'}
                     </td>
                   </tr>
                   );

@@ -5,7 +5,6 @@ import {
   Clock,
   Flame,
   Heart,
-  LogOut,
   ShieldCheck,
   Sparkles,
   Swords,
@@ -93,7 +92,6 @@ interface QuizBattleArenaProps {
   onSelectAnswer: (index: number) => void;
   onTriggerActiveAbility: () => void;
   onAdvanceReveal?: () => void;
-  onForfeit: () => void;
 }
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
@@ -114,7 +112,6 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
   onSelectAnswer,
   onTriggerActiveAbility,
   onAdvanceReveal,
-  onForfeit,
 }) => {
   const maxSec = Math.max(1, Math.round(questionDurationMs / 1000));
   const secondsLeft = Math.max(0, Math.min(maxSec, Math.ceil(remainingMs / 1000)));
@@ -188,15 +185,6 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
           <span aria-hidden="true">·</span>
           <span>共 {totalQuestions} 題</span>
         </div>
-
-        <button
-          type="button"
-          onClick={onForfeit}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-bold text-slate-300 transition-colors hover:bg-slate-700 hover:text-white"
-        >
-          <LogOut className="h-3.5 w-3.5" />
-          <span>{isMultiplayer ? '投降離開對戰' : '撤退返回大廳'}</span>
-        </button>
       </div>
 
       {/* Protagonist vs Opponent OR Stage Teacher Header */}

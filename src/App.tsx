@@ -76,7 +76,6 @@ import {
   advanceNextOrFinalizeMatch,
   completeMultiplayerPunishment,
   deliverMultiplayerPunishStrike,
-  forfeitMultiplayerMatch,
   getMultiplayerSessionUid,
   removePresence,
   resolveRoundIfDeadlinePassed,
@@ -153,6 +152,22 @@ const QUESTION_DECK_STORAGE_KEY = 'math_quiz_question_deck_v1';
 interface SavedQuestionDeckState {
   deck: string[];
   recentIds: string[];
+}
+
+function formatFailedQuestionsSummary(wrongReviews: MissedQuestionReview[]): string {
+  if (!wrongReviews || wrongReviews.length === 0) return '全部答對（無錯題）';
+  return wrongReviews
+    .map((item) => {
+      const qPrompt = item.question.question.replace(/\s+/g, ' ').trim();
+      const correctAns = item.question.options[item.question.correctIndex] ?? '';
+      const playerAns =
+        item.selectedOptionIndex !== null && item.selectedOptionIndex >= 0
+          ? item.question.options[item.selectedOptionIndex] ?? '未作答'
+          : '超時未答';
+      const trapTag = item.question.isTrapWarning ? '[一錯即敗]' : '';
+      return `第${item.questionNumber}題${trapTag}「${qPrompt}」(選:${playerAns}／正解:${correctAns})`;
+    })
+    .join('；');
 }
 
 function hashStringSeed(input: string): number {
@@ -596,6 +611,7 @@ export default function App() {
   const [mpRoom, setMpRoom] = useState<MultiplayerRoom | null>(null);
   const [mpEliminatedIndices, setMpEliminatedIndices] = useState<number[]>([]);
   const [mpWrongReviews, setMpWrongReviews] = useState<MissedQuestionReview[]>([]);
+  const mpWrongReviewsRef = useRef<MissedQuestionReview[]>([]);
   const mpRecordedWrongKeysRef = useRef<Set<string>>(new Set());
   const mpRecordedRoomRef = useRef<string | null>(null);
   const mpAutoCountdownRef = useRef<string | null>(null);
@@ -698,6 +714,7 @@ export default function App() {
       detail: SettlementDetail,
       missedReview: MissedQuestionReview,
       tauntLine: string,
+      wrongReviews: MissedQuestionReview[],
     ) => {
       if (matchRecordedRef.current) return;
       const recId = `m_${Date.now()}`;
@@ -729,6 +746,7 @@ export default function App() {
         return nextMap;
       });
 
+      const failedReviews = wrongReviews.length > 0 ? wrongReviews : [missedReview];
       appendHistoryRecord({
         id: recId,
         timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
@@ -742,6 +760,7 @@ export default function App() {
         correctCount: snapshot.correctCount,
         cashAfter: 0,
         tauntComment: `${tauntLine}（第 ${missedReview.questionNumber} 題失誤）`,
+        failedQuestions: formatFailedQuestionsSummary(failedReviews),
       });
     },
     [appendHistoryRecord, recordOutcomeStats],
@@ -775,6 +794,7 @@ export default function App() {
         correctCount: finalCorrectCount,
         cashAfter: finalHearts,
         tauntComment: snapshot.boss.clearLine,
+        failedQuestions: formatFailedQuestionsSummary(snapshot.wrongReviews),
       });
 
       return newlyUnlockedNext;
@@ -927,8 +947,15 @@ export default function App() {
             ...prev,
             correctCount: nextCorrectCount,
             hearts: 0,
+            wrongReviews: nextWrongReviews,
           };
-          finalizeMatchFailure(snapshotForRecord, settlementDetail, missedReview, generatedTaunt);
+          finalizeMatchFailure(
+            snapshotForRecord,
+            settlementDetail,
+            missedReview,
+            generatedTaunt,
+            nextWrongReviews,
+          );
         }
 
         return {
@@ -1028,7 +1055,8 @@ export default function App() {
                 selectedOptionIndex: mySlot.answeredIndex >= 0 ? mySlot.answeredIndex : null,
                 formattedExplanation: formatQuestionExplanation(revealedQ, true, null),
               };
-              setMpWrongReviews((prev) => [...prev, entry]);
+              mpWrongReviewsRef.current = [...mpWrongReviewsRef.current, entry];
+              setMpWrongReviews(mpWrongReviewsRef.current);
             }
           }
         }
@@ -1066,7 +1094,7 @@ export default function App() {
         const isWin = !isTie && mpRoom.winnerUid === mpSessionUid;
         const outcome: 'WIN' | 'LOSS' | 'TIE' = isTie ? 'TIE' : isWin ? 'WIN' : 'LOSS';
         const punished =
-          outcome === 'LOSS' &&
+          (outcome === 'LOSS' || outcome === 'WIN') &&
           mpRoom.endReason === 'HEARTS_DEPLETED' &&
           mpRoom.settlement.targetPunishHits > 0;
         appendHistoryRecord({
@@ -1087,6 +1115,7 @@ export default function App() {
               : outcome === 'WIN'
                 ? `擊敗對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題）`
                 : `不敵對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題）`,
+          failedQuestions: formatFailedQuestionsSummary(mpWrongReviewsRef.current),
         });
       }
     }
@@ -1691,6 +1720,7 @@ export default function App() {
               onBackToMultiplayerLobby: () => {
                 setActiveRoomCode(null);
                 setMpRoom(null);
+                mpWrongReviewsRef.current = [];
                 setMpWrongReviews([]);
                 mpRecordedWrongKeysRef.current.clear();
                 setActiveTab('MULTIPLAYER');
@@ -1744,7 +1774,7 @@ export default function App() {
         : null;
 
     const myFighter: ArenaProtagonist = {
-      name: `${mySlot.name}（${myRole.name}）`,
+      name: mySlot.name,
       tagline: myRole.tagline,
       socialHandle: mySlot.socialHandle || undefined,
       avatar: myRole.avatar,
@@ -1762,7 +1792,7 @@ export default function App() {
     };
 
     const arenaOpponent: ArenaOpponent = {
-      name: `${oppSlot.name}（${oppRole.name}）`,
+      name: oppSlot.name,
       tagline: oppRole.tagline,
       socialHandle: oppSlot.socialHandle || undefined,
       avatar: oppRole.avatar,
@@ -1828,9 +1858,6 @@ export default function App() {
           onAdvanceReveal={
             isHost ? () => void advanceNextOrFinalizeMatch(mpRoom.code) : undefined
           }
-          onForfeit={() => {
-            void forfeitMultiplayerMatch(mpRoom.code, mpSessionUid);
-          }}
         />
       </div>
     );
@@ -1859,7 +1886,7 @@ export default function App() {
         <div className="min-h-screen bg-[#0B1221]">
           <PunishmentStage
             punisherName={mathMatch.boss.name}
-            victimName={matchProtag.name}
+            victimName={playerName}
             victimAvatar={matchProtag.awkwardAvatar}
             teacherTauntImage={bossAssets.tauntImage}
             victimAvatarClass={matchProtag.awkwardClass}
@@ -1900,7 +1927,7 @@ export default function App() {
           <MatchSummaryView
             boss={mathMatch.boss}
             nextBoss={nextBoss}
-            protagonistName={matchProtag.name}
+            protagonistName={playerName}
             protagonistAvatar={matchProtag.avatar}
             protagonistAvatarClass={matchProtag.avatarClass}
             teacherAvatar={bossAssets.awkwardAvatar}
@@ -1947,7 +1974,7 @@ export default function App() {
         : mathMatch.questionDurationMs;
 
     const protagonistFighter: ArenaProtagonist = {
-      name: `${playerName}（${matchProtag.name}）`,
+      name: playerName,
       tagline: matchProtag.tagline,
       socialHandle: liveActiveAccount?.instagram?.trim() || undefined,
       avatar: matchProtag.avatar,
@@ -1988,15 +2015,10 @@ export default function App() {
           protagonist={protagonistFighter}
           teacher={teacherFighter}
           onSelectAnswer={(idx) => {
-            soundFX.playLockIn();
             evaluateCurrentQuestion(idx);
           }}
           onTriggerActiveAbility={handleTriggerActiveAbility}
           onAdvanceReveal={advanceAfterReveal}
-          onForfeit={() => {
-            clearMatchTimers();
-            setMathMatch(null);
-          }}
         />
       </div>
     );
@@ -2560,12 +2582,18 @@ export default function App() {
             activeWaitingRoom={mpRoom && mpRoom.phase === 'WAITING' ? mpRoom : null}
             onRoomJoined={(room) => {
               mpRecordedRoomRef.current = null;
+              mpWrongReviewsRef.current = [];
+              setMpWrongReviews([]);
+              mpRecordedWrongKeysRef.current.clear();
               setMpRoom(room);
               setActiveRoomCode(room.code);
             }}
             onRoomCancelled={() => {
               setActiveRoomCode(null);
               setMpRoom(null);
+              mpWrongReviewsRef.current = [];
+              setMpWrongReviews([]);
+              mpRecordedWrongKeysRef.current.clear();
             }}
             onBackToSolo={() => setActiveTab('BOSS')}
           />
@@ -2621,12 +2649,18 @@ export default function App() {
                           {item.bankruptPunished && (
                             <span
                               className={`text-xs font-black ${
-                                item.isUltimatePunishment ? 'text-fuchsia-300' : 'text-rose-400'
+                                item.result === 'WIN'
+                                  ? 'text-emerald-300'
+                                  : item.isUltimatePunishment
+                                    ? 'text-fuchsia-300'
+                                    : 'text-rose-400'
                               }`}
                             >
-                              {item.isUltimatePunishment
-                                ? '· 終極打屁股'
-                                : '· 打屁股'}
+                              {item.result === 'WIN'
+                                ? '· 懲罰對手'
+                                : item.isUltimatePunishment
+                                  ? '· 終極打屁股'
+                                  : '· 打屁股'}
                             </span>
                           )}
                         </div>
@@ -2655,6 +2689,9 @@ export default function App() {
                         </div>
                       </div>
                       <p className="text-xs text-slate-300">戰況／評語：{item.tauntComment}</p>
+                      {item.failedQuestions && item.failedQuestions !== '全部答對（無錯題）' && (
+                        <p className="text-xs text-rose-300/90">失敗題目：{item.failedQuestions}</p>
+                      )}
                     </div>
                   ))}
                 </div>
