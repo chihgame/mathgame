@@ -80,6 +80,11 @@ async function createServer() {
     }
   });
 
+  // Explicitly serve src/assets so image requests never 404 or return index.html
+  const srcAssetsPath = path.resolve(__dirname, 'src', 'assets');
+  app.use('/src/assets', express.static(srcAssetsPath));
+  app.use('/mathgame/src/assets', express.static(srcAssetsPath));
+
   const server = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
 
@@ -93,6 +98,7 @@ async function createServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
+    app.use('/mathgame', express.static(distPath));
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });

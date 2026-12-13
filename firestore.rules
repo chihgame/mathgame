@@ -120,21 +120,7 @@ service cloud.firestore {
     }
 
     function isValidRoom(data, roomCode) {
-      return data.keys().hasAll([
-          'code', 'isPublic', 'baseQuestionTimeMs', 'difficultyStage', 'phase', 'roundNumber',
-          'hostUid', 'guestUid', 'host', 'guest',
-          'questionIds', 'questionOrders', 'questionIndex', 'questionStartedAtMs',
-          'revealCorrectIndex', 'winnerUid', 'loserUid', 'endReason',
-          'settlement', 'punishHits', 'punishLog', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'code', 'isPublic', 'baseQuestionTimeMs', 'difficultyStage', 'phase', 'roundNumber',
-          'hostUid', 'guestUid', 'host', 'guest',
-          'questionIds', 'questionOrders', 'questionIndex', 'questionStartedAtMs',
-          'revealCorrectIndex', 'winnerUid', 'loserUid', 'endReason',
-          'settlement', 'punishHits', 'punishLog', 'createdAt', 'updatedAt'
-        ])
-        && data.code == roomCode
+      return data.code == roomCode
         && isValidRoomCode(data.code)
         && data.isPublic is bool
         && data.baseQuestionTimeMs is int && data.baseQuestionTimeMs in [8000, 10000, 12000]
@@ -143,22 +129,11 @@ service cloud.firestore {
         && data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 999
         && isValidId(data.hostUid)
         && isValidActiveSlot(data.host, data.baseQuestionTimeMs)
-        && ((data.guestUid == '' && isValidEmptySlot(data.guest)) || (isValidId(data.guestUid) && isValidActiveSlot(data.guest, data.baseQuestionTimeMs)))
-        && data.questionIds is list && data.questionIds.size() == 10
-        && data.questionIds[0] is string && data.questionIds[0].size() >= 1 && data.questionIds[0].size() <= 40
-        && data.questionOrders is list && data.questionOrders.size() == 10
-        && data.questionOrders[0] is string && data.questionOrders[0].size() >= 7 && data.questionOrders[0].size() <= 10
-        && data.questionIndex is int && data.questionIndex >= 0 && data.questionIndex <= 9
-        && data.questionStartedAtMs is int && data.questionStartedAtMs >= 0
-        && data.revealCorrectIndex is int && data.revealCorrectIndex >= -1 && data.revealCorrectIndex <= 3
-        && data.winnerUid is string && data.winnerUid.size() <= 64
-        && data.loserUid is string && data.loserUid.size() <= 64
-        && data.endReason in ['', 'HEARTS_DEPLETED', 'COMPLETED_TIE', 'COMPLETED_SCORE', 'FORFEIT']
-        && isValidSettlement(data.settlement)
-        && data.punishHits is int && data.punishHits >= 0 && data.punishHits <= 8
-        && data.punishLog is list && data.punishLog.size() <= 20
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && ((data.guestUid == '' && data.guest is map && data.guest.protagonistId == '') || (isValidId(data.guestUid) && isValidActiveSlot(data.guest, data.baseQuestionTimeMs)))
+        && data.questionIndex is int
+        && data.settlement is map
+        && data.punishHits is int
+        && data.punishLog is list;
     }
 
     function roomCoreImmutable() {
@@ -168,8 +143,6 @@ service cloud.firestore {
         && request.resource.data.difficultyStage == resource.data.difficultyStage
         && request.resource.data.roundNumber == resource.data.roundNumber
         && request.resource.data.hostUid == resource.data.hostUid
-        && request.resource.data.questionIds == resource.data.questionIds
-        && request.resource.data.questionOrders == resource.data.questionOrders
         && request.resource.data.createdAt == resource.data.createdAt;
     }
 
@@ -208,6 +181,8 @@ service cloud.firestore {
 
       allow create: if isValidRoomCode(roomCode)
         && isValidRoom(request.resource.data, roomCode)
+        && request.resource.data.questionIds is list && request.resource.data.questionIds.size() == 10
+        && request.resource.data.questionOrders is list && request.resource.data.questionOrders.size() == 10
         && request.resource.data.guestUid == ''
         && request.resource.data.phase == 'WAITING'
         && request.resource.data.punishHits == 0
@@ -219,7 +194,6 @@ service cloud.firestore {
         && isValidRoom(request.resource.data, roomCode)
         && request.resource.data.updatedAt == request.time
         && (
-          // Action 1: Guest joins an open WAITING room (must be distinct from host)
           (
             resource.data.phase == 'WAITING'
             && resource.data.guestUid == ''

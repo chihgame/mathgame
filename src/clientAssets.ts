@@ -43,8 +43,8 @@ export const PROTAGONIST_ROLES: ProtagonistRole[] = [
     },
     specialPunish: {
       image: '/src/assets/images/haruka_swimsuit_1796442445810.jpg',
-      cx: 138,
-      cy: 292,
+      cx: 172,
+      cy: 318,
     },
   },
   {
