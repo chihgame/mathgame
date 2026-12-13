@@ -1168,25 +1168,39 @@ export function saveLocalAccounts(accounts: PlayerAccountRecord[]): void {
 
 export const DEFAULT_PLAYER_SYNC_URL = '';
 
-export function getPlayerSyncEndpoint(): string {
-  const envUrl = (import.meta.env.VITE_PLAYER_SYNC_URL as string | undefined)?.trim();
+function cleanScriptUrl(raw: string | undefined): string {
+  return (raw ?? '').trim().replace(/^['"]+|['"]+$/g, '');
+}
+
+export function getPlayerSyncEndpointDiagnostics(): {
+  endpoint: string;
+  source: 'env' | 'localStorage' | 'default' | 'none';
+} {
+  const envUrl = cleanScriptUrl(import.meta.env.VITE_PLAYER_SYNC_URL as string | undefined);
   if (envUrl && /^https:\/\/script\.google\.com\//.test(envUrl)) {
-    return envUrl;
+    return { endpoint: envUrl, source: 'env' };
   }
   try {
-    const saved = localStorage.getItem(PLAYER_SYNC_URL_STORAGE_KEY)?.trim() ?? '';
+    const saved = cleanScriptUrl(localStorage.getItem(PLAYER_SYNC_URL_STORAGE_KEY) ?? '');
     if (saved && /^https:\/\/script\.google\.com\//.test(saved)) {
-      return saved;
+      return { endpoint: saved, source: 'localStorage' };
     }
   } catch {
     // Ignore storage errors
   }
-  return DEFAULT_PLAYER_SYNC_URL;
+  if (DEFAULT_PLAYER_SYNC_URL) {
+    return { endpoint: DEFAULT_PLAYER_SYNC_URL, source: 'default' };
+  }
+  return { endpoint: '', source: 'none' };
+}
+
+export function getPlayerSyncEndpoint(): string {
+  return getPlayerSyncEndpointDiagnostics().endpoint;
 }
 
 export function savePlayerSyncEndpoint(url: string): void {
   try {
-    const trimmed = url.trim();
+    const trimmed = cleanScriptUrl(url);
     if (!trimmed) {
       localStorage.removeItem(PLAYER_SYNC_URL_STORAGE_KEY);
       return;
@@ -1194,6 +1208,68 @@ export function savePlayerSyncEndpoint(url: string): void {
     localStorage.setItem(PLAYER_SYNC_URL_STORAGE_KEY, trimmed);
   } catch {
     // Ignore storage errors
+  }
+}
+
+export async function testRemoteAppsScriptConnection(
+  urlOverride?: string,
+): Promise<{ ok: boolean; message: string }> {
+  const endpoint = cleanScriptUrl(urlOverride) || getPlayerSyncEndpoint();
+  if (!endpoint) {
+    return {
+      ok: false,
+      message: '尚未設定 Google Apps Script 網址，因此註冊與對戰都不會送出任何請求。',
+    };
+  }
+  if (!/^https:\/\/script\.google\.com\/(?:a\/)?macros\/s\/.+\/exec(?:\?.*)?$/.test(endpoint)) {
+    if (/\/dev(?:\?.*)?$/.test(endpoint)) {
+      return {
+        ok: false,
+        message: '網址結尾目前是 /dev（測試版網址僅限本人登入預覽）；請改貼 /exec 正式部署網址！',
+      };
+    }
+    return {
+      ok: false,
+      message: '網址格式不正確，需為 https://script.google.com/macros/s/.../exec 網頁應用程式網址。',
+    };
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      redirect: 'follow',
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        message: `Apps Script 回應 HTTP ${res.status}，請確認「誰可以存取」是否設為「所有人」。`,
+      };
+    }
+    const text = await res.text();
+    let parsed: { players?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(text) as { players?: unknown };
+    } catch {
+      return {
+        ok: false,
+        message: 'Apps Script 未回傳 JSON（可能尚未授權或「誰可以存取」未設為「所有人」，被導向 Google 登入頁）。',
+      };
+    }
+    if (!parsed || !Array.isArray(parsed.players)) {
+      return {
+        ok: false,
+        message: 'Apps Script 回傳格式缺少 players 陣列，請確認已貼上最新版 doGet/doPost 腳本並「建立新版本」重新部署。',
+      };
+    }
+    return {
+      ok: true,
+      message: `連線成功！Apps Script 已正常回應（試算表「玩家統計比較」目前有 ${parsed.players.length} 筆帳號）。`,
+    };
+  } catch {
+    return {
+      ok: false,
+      message: '瀏覽器無法連線至該 Apps Script 網址（常見原因：「誰可以存取」未設為「所有人」導致 CORS 重導失敗，或網路阻擋）。',
+    };
   }
 }
 
@@ -1208,7 +1284,7 @@ export async function syncPlayerToRemoteSheet(
     await fetch(endpoint, {
       method: 'POST',
       mode: 'no-cors',
-      keepalive: true,
+      redirect: 'follow',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
@@ -1234,7 +1310,7 @@ export async function syncMatchLogToRemoteSheet(
     await fetch(endpoint, {
       method: 'POST',
       mode: 'no-cors',
-      keepalive: true,
+      redirect: 'follow',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
@@ -1257,7 +1333,7 @@ export async function deletePlayerFromRemoteSheet(username: string): Promise<voi
     await fetch(endpoint, {
       method: 'POST',
       mode: 'no-cors',
-      keepalive: true,
+      redirect: 'follow',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },

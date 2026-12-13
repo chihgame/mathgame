@@ -32,6 +32,7 @@ import {
   fetchAllSheetPlayers,
   getCachedGoogleAccessToken,
   getPlayerSyncEndpoint,
+  getPlayerSyncEndpointDiagnostics,
   getSpreadsheetMetadata,
   isAuthorizedOwnerEmail,
   mergeMatchLogs,
@@ -41,6 +42,7 @@ import {
   savePlayerSyncEndpoint,
   signInWithGoogleSheets,
   signOutGoogleSheets,
+  testRemoteAppsScriptConnection,
   upsertMatchLogsToSheet,
   upsertPlayersToSheet,
 } from '../utils/googleSheetsSync';
@@ -88,6 +90,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [copiedScript, setCopiedScript] = useState<boolean>(false);
   const [showCrossDeviceGuide, setShowCrossDeviceGuide] = useState<boolean>(false);
+  const endpointDiag = getPlayerSyncEndpointDiagnostics();
 
   const tokenReady = hasGoogleToken || Boolean(getCachedGoogleAccessToken());
   const isOwnerVerified = Boolean(
@@ -296,17 +299,39 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
   const handleSaveAppsScriptUrl = () => {
     setErrorMsg(null);
-    const trimmed = appsScriptUrl.trim();
-    if (trimmed && !/^https:\/\/script\.google\.com\/macros\/s\//.test(trimmed)) {
-      setErrorMsg('網址格式需為 Google Apps Script Web App 網址（https://script.google.com/macros/s/...）。');
+    setStatusMsg(null);
+    const trimmed = appsScriptUrl.trim().replace(/^['"]+|['"]+$/g, '');
+    if (trimmed && /\/dev(?:\?.*)?$/.test(trimmed)) {
+      setErrorMsg('網址結尾不可使用 /dev 測試網址，請複製正式部署後結尾為 /exec 的網頁應用程式網址。');
+      return;
+    }
+    if (trimmed && !/^https:\/\/script\.google\.com\/(?:a\/)?macros\/s\/.+\/exec(?:\?.*)?$/.test(trimmed)) {
+      setErrorMsg('網址格式需為 Google Apps Script Web App 網址（https://script.google.com/macros/s/.../exec）。');
       return;
     }
     savePlayerSyncEndpoint(trimmed);
+    setAppsScriptUrl(trimmed);
     setStatusMsg(
       trimmed
-        ? '已儲存跨裝置自動寫入網址！之後玩家於各裝置遊玩時會自動寫入您的試算表。'
-        : '已清除跨裝置自動寫入網址。',
+        ? '已在本機瀏覽器儲存寫入網址！若要讓其他手機／電腦都能自動寫入，請同時把此網址設定到 GitHub Repo 的 Actions Variable「VITE_PLAYER_SYNC_URL」並重新建置。'
+        : '已清除本機儲存的自動寫入網址。',
     );
+  };
+
+  const handleTestAppsScriptUrl = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await testRemoteAppsScriptConnection(appsScriptUrl);
+      if (res.ok) {
+        setStatusMsg(res.message);
+      } else {
+        setErrorMsg(res.message);
+      }
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCopyScript = () => {
@@ -569,7 +594,19 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         </code>
                         或貼在下方，玩家端無須任何設定就會自動回寫至您的試算表。
                       </p>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#0E1629] px-3 py-2 text-[11px]">
+                        <span className="text-slate-300">
+                          目前同步狀態：
+                          {endpointDiag.source === 'env' ? (
+                            <strong className="ml-1 text-emerald-300">已啟用（來自建置變數 VITE_PLAYER_SYNC_URL）</strong>
+                          ) : endpointDiag.source === 'localStorage' ? (
+                            <strong className="ml-1 text-amber-300">僅此瀏覽器已啟用（來自本機設定，其他裝置未設定）</strong>
+                          ) : (
+                            <strong className="ml-1 text-rose-300">尚未設定（註冊／對戰不會送出任何請求至 Apps Script）</strong>
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
                         <input
                           type="url"
                           value={appsScriptUrl}
@@ -583,6 +620,14 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           className="shrink-0 rounded-xl bg-sky-400 px-4 py-2 text-xs font-black text-slate-950 hover:bg-sky-300"
                         >
                           儲存網址
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleTestAppsScriptUrl}
+                          className="shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-3.5 py-2 text-xs font-black text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                        >
+                          測試連線
                         </button>
                       </div>
                       <div className="relative">

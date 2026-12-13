@@ -22,8 +22,8 @@ jobs:
       - run: npm run build
         env:
           VITE_BASE_PATH: ${{ endsWith(github.event.repository.name, '.github.io') && '/' || format('/{0}/', github.event.repository.name) }}
-          VITE_PLAYER_SYNC_URL: ${{ vars.VITE_PLAYER_SYNC_URL }}
-          VITE_ADMIN_EMAIL: ${{ vars.VITE_ADMIN_EMAIL }}
+          VITE_PLAYER_SYNC_URL: ${{ vars.VITE_PLAYER_SYNC_URL || secrets.VITE_PLAYER_SYNC_URL }}
+          VITE_ADMIN_EMAIL: ${{ vars.VITE_ADMIN_EMAIL || secrets.VITE_ADMIN_EMAIL }}
       - uses: actions/upload-pages-artifact@v4
         with:
           path: ./dist
