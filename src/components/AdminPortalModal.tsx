@@ -195,7 +195,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setErrorMsg('請先以管理員 Google 帳號登入授權。');
       return;
     }
-    const cleanTitle = newSheetTitle.trim() || '超級智慧王－玩家統計比較表';
+    const cleanTitle = newSheetTitle.trim() || '數學挑戰王－玩家統計比較表';
     requestSheetConfirm({
       title: '確認建立玩家統計專用 Google 試算表',
       description: '將建立一份含「玩家統計比較」與「對戰與懲罰紀錄（含被誰打屁股明細）」雙分頁的乾淨試算表（不含密碼雜湊）。',

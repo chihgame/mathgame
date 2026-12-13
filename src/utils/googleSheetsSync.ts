@@ -19,9 +19,9 @@ import { getProtagonistById } from '../clientAssets';
 export const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 export const DEFAULT_SHEET_TAB_NAME = '玩家統計比較';
 export const DEFAULT_MATCH_LOG_TAB_NAME = '對戰與懲罰紀錄';
-export const SHEET_LINK_STORAGE_KEY = 'quiz_bankrupt_sheet_link_v1';
-export const LOCAL_ACCOUNTS_STORAGE_KEY = 'quiz_bankrupt_local_accounts_v1';
-export const PLAYER_SYNC_URL_STORAGE_KEY = 'quiz_bankrupt_apps_script_url_v1';
+export const SHEET_LINK_STORAGE_KEY = 'math_quiz_sheet_link_v1';
+export const LOCAL_ACCOUNTS_STORAGE_KEY = 'math_quiz_local_accounts_v1';
+export const PLAYER_SYNC_URL_STORAGE_KEY = 'math_quiz_apps_script_url_v1';
 
 export const OWNER_ADMIN_EMAIL =
   (import.meta.env.VITE_ADMIN_EMAIL as string | undefined)?.trim().toLowerCase() ||
@@ -114,8 +114,8 @@ export interface SheetConnectionInfo {
   spreadsheetUrl: string;
 }
 
-export const ACTIVE_ACCOUNT_STORAGE_KEY = 'quiz_bankrupt_active_username_v1';
-export const LAST_USED_USERNAME_KEY = 'quiz_bankrupt_last_username_v1';
+export const ACTIVE_ACCOUNT_STORAGE_KEY = 'math_quiz_active_username_v1';
+export const LAST_USED_USERNAME_KEY = 'math_quiz_last_username_v1';
 
 // Clean human-readable spreadsheet columns for the owner (no password hashes).
 export const SHEET_HEADERS = [
@@ -494,7 +494,7 @@ export async function getSpreadsheetMetadata(
   )}?fields=properties.title,sheets.properties`;
 
   const meta = await sheetsFetch<SpreadsheetMetadataResponse>(url, token);
-  const title = meta.properties?.title?.trim() || '超級智慧王玩家統計表';
+  const title = meta.properties?.title?.trim() || '數學挑戰王玩家統計表';
   const tabs = (meta.sheets ?? [])
     .map((s) => s.properties?.title?.trim())
     .filter((t): t is string => Boolean(t));
@@ -668,7 +668,7 @@ export async function createStatsSpreadsheet(
     method: 'POST',
     body: JSON.stringify({
       properties: {
-        title: title.trim() || '超級智慧王－玩家統計比較表',
+        title: title.trim() || '數學挑戰王－玩家統計比較表',
       },
       sheets: [
         {
@@ -1166,8 +1166,7 @@ export function saveLocalAccounts(accounts: PlayerAccountRecord[]): void {
   }
 }
 
-export const DEFAULT_PLAYER_SYNC_URL =
-  'https://script.google.com/macros/s/AKfycbyrCAiM_RmyFDy5DyZGvBN5RGflig8lC8p3pFsbDV2VpqRCfryWEUGTXeL33RxbYkFc/exec';
+export const DEFAULT_PLAYER_SYNC_URL = '';
 
 export function getPlayerSyncEndpoint(): string {
   const envUrl = (import.meta.env.VITE_PLAYER_SYNC_URL as string | undefined)?.trim();

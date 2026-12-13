@@ -44,7 +44,7 @@ export interface CharacterAssetOverrides {
 
 export type AllAssetOverrides = Record<string, CharacterAssetOverrides>;
 
-const DB_NAME = 'quiz_bankrupt_gallery_db';
+const DB_NAME = 'math_quiz_gallery_db';
 const STORE_NAME = 'asset_overrides';
 const RECORD_KEY = 'v1';
 
