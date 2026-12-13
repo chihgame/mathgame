@@ -203,12 +203,38 @@ function deriveInitialClearedStageIds(account: PlayerAccountRecord | null): stri
   return BOSS_PROFILES.filter((b) => (account.bossStats?.[b.id]?.wins ?? 0) > 0).map((b) => b.id);
 }
 
+function deriveLastDefeatingBossId(
+  historyList: MatchRecord[],
+  storedBossId?: string | null,
+): string {
+  const validBossIds = new Set(GALLERY_BOSS_PROFILES.map((b) => b.id));
+  const latestLoss = historyList.find(
+    (h) => h.result === 'LOSS' && (!h.mode || h.mode === '國小數學關卡'),
+  );
+  if (latestLoss?.opponentName) {
+    const matchedByName = GALLERY_BOSS_PROFILES.find((b) =>
+      latestLoss.opponentName.endsWith(b.name),
+    );
+    if (matchedByName) return matchedByName.id;
+    const stageMatch = latestLoss.opponentName.match(/第\s*(\d+)\s*關/);
+    if (stageMatch) {
+      const stageNum = Number(stageMatch[1]);
+      const matchedByStage = GALLERY_BOSS_PROFILES.find((b) => b.stageNumber === stageNum);
+      if (matchedByStage) return matchedByStage.id;
+    }
+  }
+  if (storedBossId && validBossIds.has(storedBossId)) {
+    return storedBossId;
+  }
+  return GALLERY_BOSS_PROFILES[0]?.id ?? 'boss_mai';
+}
+
 const DEFAULT_SOLO_HAND_LINES = [
-  '掌心清脆落下「啪！」一聲，提醒下題計算千萬別再大意！',
-  '老師力道十足地揮下，提醒你步驟一定要寫仔細！',
-  '又是一記響亮手掌拍擊，把算錯的地方牢牢記進腦海裡！',
-  '掌風呼嘯而過，粗心漏掉小數點或單位可是要付出代價的！',
-  '最後一掌乾淨俐落收尾，快點開下方的錯題詳解好好複習吧！',
+  '「啪～」掌心輕輕落在小屁股上，害羞得下次計算千萬別再大意！',
+  '老師慢悠悠地確認了一下手感，提醒你步驟一定要寫仔細！',
+  '又是一記「啪～」地羞恥輕拍，把算錯出糗的地方牢牢記進腦海裡！',
+  '隔著內褲輕拍已經羞紅的小屁股，粗心漏掉小數點或單位真的好丟臉！',
+  '最後一掌「啪～」地輕輕落定，快點開下方的錯題詳解好好複習吧！',
 ];
 
 export default function App() {
@@ -320,7 +346,27 @@ export default function App() {
   });
 
   const [showAllDefeatedScreen, setShowAllDefeatedScreen] = useState<boolean>(false);
-  const [lastDefeatingBossId, setLastDefeatingBossId] = useState<string>('boss_mai');
+  const [lastDefeatingBossId, setLastDefeatingBossId] = useState<string>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser);
+        if (found?.history) {
+          return deriveLastDefeatingBossId(found.history);
+        }
+      }
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          lastDefeatingBossId?: string;
+          history?: MatchRecord[];
+        };
+        return deriveLastDefeatingBossId(parsed.history ?? [], parsed.lastDefeatingBossId);
+      }
+    } catch {}
+    return GALLERY_BOSS_PROFILES[0]?.id ?? 'boss_mai';
+  });
   const [galleryUnlocked, setGalleryUnlocked] = useState<boolean>(false);
   const [assetOverrides, setAssetOverrides] = useState<AllAssetOverrides>({});
   const [muted, setMuted] = useState<boolean>(false);
@@ -439,6 +485,7 @@ export default function App() {
           allDefeatedCount?: number;
           bossStats?: Record<string, BossRecordStats>;
           protagonistPunishMap?: Record<string, ProtagonistPunishStatus>;
+          lastDefeatingBossId?: string;
           history?: MatchRecord[];
         };
         if (parsed.selectedProtagonistId) {
@@ -459,7 +506,11 @@ export default function App() {
         if (parsed.protagonistPunishMap && typeof parsed.protagonistPunishMap === 'object') {
           setProtagonistPunishMap(parsed.protagonistPunishMap);
         }
-        if (Array.isArray(parsed.history)) setHistory(parsed.history.slice(0, 40));
+        const parsedHistory = Array.isArray(parsed.history) ? parsed.history.slice(0, 40) : [];
+        if (Array.isArray(parsed.history)) setHistory(parsedHistory);
+        setLastDefeatingBossId(
+          deriveLastDefeatingBossId(parsedHistory, parsed.lastDefeatingBossId),
+        );
       }
     } catch {
       // Ignore corrupt storage
@@ -477,6 +528,7 @@ export default function App() {
           allDefeatedCount,
           bossStats,
           protagonistPunishMap,
+          lastDefeatingBossId,
           history: history.slice(0, 40),
         }),
       );
@@ -490,6 +542,7 @@ export default function App() {
     allDefeatedCount,
     bossStats,
     protagonistPunishMap,
+    lastDefeatingBossId,
     history,
   ]);
 
@@ -1398,6 +1451,7 @@ export default function App() {
     setProtagonistPunishMap({});
     setAllDefeatedCount(0);
     setHistory([]);
+    setLastDefeatingBossId(GALLERY_BOSS_PROFILES[0]?.id ?? 'boss_mai');
     setShowAllDefeatedScreen(false);
     setGalleryUnlocked(false);
   }, [clearMatchTimers]);
@@ -1442,7 +1496,9 @@ export default function App() {
     setClearedStageIds(deriveInitialClearedStageIds(account));
     setProtagonistPunishMap(account.protagonistPunishMap ?? {});
     setAllDefeatedCount(Math.max(0, Math.round(account.allDefeatedCount ?? 0)));
-    setHistory(account.history ?? []);
+    const accountHistory = account.history ?? [];
+    setHistory(accountHistory);
+    setLastDefeatingBossId(deriveLastDefeatingBossId(accountHistory));
     setShowAllDefeatedScreen(false);
     setActiveTab('BOSS');
   }, []);
@@ -1594,7 +1650,7 @@ export default function App() {
               if (isWinner) {
                 void deliverMultiplayerPunishStrike(
                   mpRoom.code,
-                  desc || `第 ${mpRoom.punishHits + 1} 掌清脆落下！`,
+                  desc || `「啪～」第 ${mpRoom.punishHits + 1} 掌落定！`,
                 );
               }
             }}
@@ -2174,7 +2230,7 @@ export default function App() {
                       {PROTAGONIST_ROLES.length} 位主角已全數挑戰失敗！
                     </h2>
                     <p className="mt-1 text-xs leading-relaxed text-rose-100/90">
-                      全部主角都已經被打屁股了。請點擊右側按鈕進入遊戲結束畫面，檢視老師嘲笑與逐一懲罰實況後重新開始（歷史紀錄將會保留）。
+                      全部主角都已經被打屁股了。請點擊右側按鈕進入遊戲結束畫面，檢視最後擊敗你的老師嘲笑與排隊打屁股實況後重新開始（歷史紀錄將會保留）。
                     </p>
                   </div>
                 </div>

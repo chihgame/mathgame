@@ -1078,7 +1078,7 @@ export async function deliverMultiplayerPunishStrike(
       if (room.punishHits >= room.settlement.targetPunishHits) return;
 
       const nextHits = room.punishHits + 1;
-      const safeLine = line.trim().slice(0, 120) || '「啪！」清脆一掌落下！';
+      const safeLine = line.trim().slice(0, 120) || '「啪～」手掌羞恥地落在小屁股上！';
       const nextLog = [...room.punishLog, safeLine].slice(0, 20);
 
       tx.update(ref, {
