@@ -2071,19 +2071,19 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#0B1221] text-slate-100">
       <header className="border-b border-slate-800 bg-[#0E1629]/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-6 px-4 py-4">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 md:flex-nowrap md:gap-6 md:py-4">
           <button
             type="button"
             onClick={() => {
               setShowAllDefeatedScreen(false);
               setActiveTab('BOSS');
             }}
-            className="text-xl font-black tracking-tight text-white whitespace-nowrap shrink-0"
+            className="order-1 shrink-0 whitespace-nowrap text-xl font-black tracking-tight text-white"
           >
             數學挑戰王
           </button>
 
-          <nav className="flex items-center gap-6 overflow-x-auto text-sm font-semibold">
+          <nav className="order-3 grid w-full grid-cols-5 gap-1 border-t border-slate-800/80 pt-2.5 text-center text-xs font-semibold sm:flex sm:items-center sm:justify-center sm:gap-6 sm:text-sm md:order-2 md:w-auto md:border-t-0 md:pt-0">
             {(
               [
                 { id: 'BOSS', label: '關卡挑戰' },
@@ -2100,10 +2100,12 @@ export default function App() {
                   setShowAllDefeatedScreen(false);
                   setActiveTab(tab.id);
                 }}
-                className={`whitespace-nowrap shrink-0 transition-colors ${
+                className={`shrink-0 whitespace-nowrap py-1 transition-colors ${
                   activeTab === tab.id
                     ? 'text-amber-400 underline decoration-2 underline-offset-8'
-                    : 'text-slate-300 hover:text-white'
+                    : tab.id === 'MULTIPLAYER'
+                      ? 'text-sky-300 hover:text-sky-200'
+                      : 'text-slate-300 hover:text-white'
                 }`}
               >
                 {tab.label}
@@ -2111,7 +2113,7 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="order-2 flex shrink-0 items-center gap-2 md:order-3">
             <button
               type="button"
               onClick={handleToggleMute}
@@ -2288,6 +2290,20 @@ export default function App() {
                   <p className="mt-2 max-w-xl text-sm text-slate-300">
                     從 {PROTAGONIST_ROLES.length} 位具備專屬技能的挑戰主角中挑選戰友，帶著 {GAME_CONFIG.INITIAL_HEARTS} 顆愛心迎戰五大數學主題與每關至少 3 題的紅框考驗，第 8～11 關維持 8 秒極限並加入更高挑戰強度與隨機鏡像考官！
                   </p>
+
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAllDefeatedScreen(false);
+                        setActiveTab('MULTIPLAYER');
+                      }}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-500/20 px-4 py-2.5 text-sm font-black text-sky-200 shadow-lg transition-colors hover:bg-sky-500/30 hover:text-white sm:w-auto"
+                    >
+                      <Swords className="h-4 w-4 text-sky-300" />
+                      <span>進入 1v1 連線對戰</span>
+                    </button>
+                  </div>
 
                   {/* 6 Protagonist Selector */}
                   <div className="mt-5">
