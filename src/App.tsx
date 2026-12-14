@@ -2698,23 +2698,31 @@ export default function App() {
                   isUnlocked && !isSelectedDefeated && !allProtagonistsDefeated;
 
                 const ultimateCount = stats.ultimateSpankedByBoss ?? 0;
+                const normalSpankCount = Math.max(0, stats.spankedByBoss - ultimateCount);
                 const hasAnyRecord =
                   stats.wins > 0 || stats.spankedByBoss > 0 || ultimateCount > 0;
 
-                let leftLabel = '尚未挑戰';
-                let leftStyle = 'bg-slate-900/85 text-slate-300 border border-slate-700/80';
+                let statusBadge: { label: string; style: string } | null = null;
                 if (!isUnlocked) {
-                  leftLabel = `第 ${boss.stageNumber} 關未解鎖`;
-                  leftStyle = 'bg-slate-950/90 text-slate-400 border border-slate-700';
+                  statusBadge = {
+                    label: `第 ${boss.stageNumber} 關未解鎖`,
+                    style: 'bg-slate-950/90 text-slate-400 border border-slate-700',
+                  };
                 } else if (isClearedInCurrentRun) {
-                  leftLabel = '本輪已通關';
-                  leftStyle = 'bg-emerald-500 text-slate-950';
-                } else if (stats.spankedByBoss > 0 && stats.wins === 0) {
-                  leftLabel = '曾被打屁股';
-                  leftStyle = 'bg-rose-500/90 text-white';
+                  statusBadge = {
+                    label: '本輪已通關',
+                    style: 'bg-emerald-500 text-slate-950',
+                  };
                 } else if (stats.wins > 0) {
-                  leftLabel = '曾通關';
-                  leftStyle = 'bg-sky-400 text-slate-950';
+                  statusBadge = {
+                    label: '曾通關',
+                    style: 'bg-sky-400 text-slate-950',
+                  };
+                } else if (stats.spankedByBoss === 0 && ultimateCount === 0) {
+                  statusBadge = {
+                    label: '尚未挑戰',
+                    style: 'bg-slate-900/85 text-slate-300 border border-slate-700/80',
+                  };
                 }
 
                 return (
@@ -2737,10 +2745,24 @@ export default function App() {
                           }`}
                         />
 
-                        <div
-                          className={`absolute left-2.5 top-2.5 rounded-md px-2 py-1 text-[11px] font-black shadow ${leftStyle}`}
-                        >
-                          {leftLabel}
+                        <div className="absolute left-2.5 top-2.5 flex flex-col items-start gap-1">
+                          {statusBadge && (
+                            <div
+                              className={`rounded-md px-2 py-1 text-[11px] font-black shadow ${statusBadge.style}`}
+                            >
+                              {statusBadge.label}
+                            </div>
+                          )}
+                          {ultimateCount > 0 && (
+                            <div className="rounded-md border border-fuchsia-400/50 bg-fuchsia-600/95 px-2 py-1 text-[11px] font-black text-white shadow">
+                              曾被終極打屁股
+                            </div>
+                          )}
+                          {normalSpankCount > 0 && (
+                            <div className="rounded-md bg-rose-500/95 px-2 py-1 text-[11px] font-black text-white shadow">
+                              曾被打屁股
+                            </div>
+                          )}
                         </div>
 
                         <div className="absolute right-2.5 top-2.5 rounded-md border border-amber-400/50 bg-slate-950/85 px-2 py-1 font-mono-num text-[11px] font-black text-amber-300 shadow tabular-nums">
