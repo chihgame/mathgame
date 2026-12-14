@@ -426,6 +426,7 @@ export const MATH_QUESTIONS_PART_B: MathQuestionSeed[] = [
     options: ['2022 年', '2023 年', '2024 年', '2025 年'],
     correctIndex: 2,
     explanation: '西元年能被 4 整除且非 100 倍數即為閏年：2024 ÷ 4 = 506 整除，所以 2024 年是閏年。',
+    isGiveawayCandidate: true,
   },
   {
     id: 'm116',
@@ -479,6 +480,7 @@ export const MATH_QUESTIONS_PART_B: MathQuestionSeed[] = [
     options: ['0.25 公頃', '2.5 公頃', '25 公頃', '250 公頃'],
     correctIndex: 1,
     explanation: '1 公頃 = 10000 平方公尺，25000 ÷ 10000 = 2.5（公頃）。',
+    isGiveawayCandidate: true,
   },
 
   // ===== 應用邏輯 (m121 - m150) =====
