@@ -19,6 +19,7 @@ import {
   type AllAssetOverrides,
 } from '../utils/customAssets';
 import {
+  cleanUpAllTestRooms,
   createMatchRoom,
   joinMatchRoom,
   leaveWaitingRoom,
@@ -76,6 +77,7 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   }, [sessionUid, playerName, selectedProtagonistId, activeWaitingRoom]);
 
   useEffect(() => {
+    void cleanUpAllTestRooms();
     const unsubPresence = subscribeOnlinePresence(setOnlinePlayers);
     const unsubRooms = subscribeWaitingRooms(setWaitingRooms);
     return () => {

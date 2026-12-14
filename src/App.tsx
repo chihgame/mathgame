@@ -1836,9 +1836,10 @@ export default function App() {
           roomCode={mpRoom.code}
           onSelectAnswer={(idx) => {
             soundFX.playLockIn();
+            const elapsed = Date.now() - mpRoom.questionStartedAtMs;
             const rem = Math.max(
               0,
-              mySlot.questionDurationMs - (Date.now() - mpRoom.questionStartedAtMs),
+              mySlot.questionDurationMs - (elapsed < 0 ? 0 : elapsed),
             );
             void submitMatchAnswer(mpRoom.code, mpSessionUid, idx, rem);
           }}

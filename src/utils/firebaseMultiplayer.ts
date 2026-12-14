@@ -378,6 +378,32 @@ export function subscribeOnlinePresence(
   );
 }
 
+export async function cleanUpAllTestRooms(): Promise<void> {
+  try {
+    const q = query(collection(db, 'mp_rooms'), limit(50));
+    const snap = await getDocs(q);
+    const now = Date.now();
+    for (const docSnap of snap.docs) {
+      const d = docSnap.data() as MultiplayerRoom;
+      const name = String(d.host?.name ?? '').toLowerCase();
+      const createdAtMs = typeof (d as any).createdAt?.toMillis === 'function' ? (d as any).createdAt.toMillis() : 0;
+      const isStaleWaiting = d.phase === 'WAITING' && createdAtMs > 0 && now - createdAtMs > 30 * 60 * 1000;
+      if (
+        name.includes('hostplayer') ||
+        name.includes('testhost') ||
+        name.includes('test') ||
+        name === 'host' ||
+        name === 'player' ||
+        isStaleWaiting
+      ) {
+        await deleteDoc(docSnap.ref).catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export function subscribeWaitingRooms(
   onUpdate: (rooms: MultiplayerRoom[]) => void,
 ): Unsubscribe {
@@ -385,14 +411,26 @@ export function subscribeWaitingRooms(
     collection(db, 'mp_rooms'),
     where('isPublic', '==', true),
     where('phase', '==', 'WAITING'),
-    limit(20),
+    limit(30),
   );
   return onSnapshot(
     q,
     (snapshot) => {
       const list: MultiplayerRoom[] = [];
       snapshot.forEach((docSnap) => {
-        list.push(docSnap.data() as MultiplayerRoom);
+        const d = docSnap.data() as MultiplayerRoom;
+        const name = String(d.host?.name ?? '').toLowerCase();
+        if (
+          name.includes('hostplayer') ||
+          name.includes('testhost') ||
+          name.includes('test') ||
+          name === 'host' ||
+          name === 'player'
+        ) {
+          void deleteDoc(docSnap.ref).catch(() => {});
+          return;
+        }
+        list.push(d);
       });
       onUpdate(list);
     },
@@ -770,7 +808,7 @@ export async function submitMatchAnswer(
       const nowMs = Date.now();
       const otherDeadlinePassed =
         otherSlot.answeredIndex === -1 &&
-        nowMs >= room.questionStartedAtMs + otherSlot.questionDurationMs + 1500;
+        nowMs >= room.questionStartedAtMs + otherSlot.questionDurationMs + 2000;
 
       const finalOtherSlot: MultiplayerPlayerSlot = otherDeadlinePassed
         ? { ...otherSlot, answeredIndex: -2, answeredAtMs: 0 }
