@@ -32,8 +32,12 @@ interface PunishmentStageProps {
   wrongReviews?: MissedQuestionReview[];
   allProtagonistsDefeated: boolean;
   autoStrikeEnabled?: boolean;
+  autoStrikeDelayMs?: number;
   canManualStrike?: boolean;
+  isMultiplayerMode?: boolean;
   isMultiplayerWinnerView?: boolean;
+  multiplayerRemainSec?: number | null;
+  isAutoTakeoverActive?: boolean;
   backButtonLabel?: string;
   onStrike: (description?: string) => void;
   onBackToLobby: () => void;
@@ -59,6 +63,13 @@ const HANDPRINT_OFFSETS = [
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
 
+const WINNER_QUICK_TAUNTS = [
+  '算太慢啦♪',
+  '這題明明超簡單！',
+  '乖乖翹好小屁股吧～',
+  '下次看清楚題目喔！',
+];
+
 export const PunishmentStage: React.FC<PunishmentStageProps> = ({
   punisherName,
   victimName,
@@ -80,8 +91,12 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
   wrongReviews,
   allProtagonistsDefeated,
   autoStrikeEnabled = true,
+  autoStrikeDelayMs = 750,
   canManualStrike = false,
+  isMultiplayerMode = false,
   isMultiplayerWinnerView = false,
+  multiplayerRemainSec = null,
+  isAutoTakeoverActive = false,
   backButtonLabel,
   onStrike,
   onBackToLobby,
@@ -92,6 +107,7 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
       : PRESET_DESCRIPTIONS;
   const [shaking, setShaking] = useState(false);
   const [impactVisible, setImpactVisible] = useState(false);
+  const [customTaunt, setCustomTaunt] = useState('');
   const [transientPrints, setTransientPrints] = useState<
     { id: number; x: number; y: number; rot: number; fading: boolean }[]
   >([]);
@@ -159,9 +175,9 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
     const timer = setTimeout(() => {
       const autoLine = activePresets[hits % activePresets.length];
       onStrikeRef.current(autoLine);
-    }, 750);
+    }, autoStrikeDelayMs);
     return () => clearTimeout(timer);
-  }, [autoStrikeEnabled, hits, maxHits, activePresets]);
+  }, [autoStrikeEnabled, autoStrikeDelayMs, hits, maxHits, activePresets]);
 
   const completed = hits >= maxHits;
   const progressPct = Math.min(100, Math.round((hits / maxHits) * 100));
@@ -169,6 +185,18 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
   const targetCx = buttockTarget.cx;
   const targetCy = buttockTarget.cy;
   const isUltimate = Boolean(settlementDetail?.isUltimateDefeat);
+
+  const triggerManualStrike = () => {
+    if (!canManualStrike || completed) return;
+    const trimmed = customTaunt.trim();
+    const strikeLine = trimmed
+      ? `${punisherName}：「${trimmed}」（啪！第 ${hits + 1} 掌）`
+      : activePresets[hits % activePresets.length];
+    onStrike(strikeLine);
+    if (trimmed) {
+      setCustomTaunt('');
+    }
+  };
 
   return (
     <div className={`mx-auto max-w-6xl space-y-6 px-4 py-6 ${shaking ? 'animate-comic-shake' : ''}`}>
@@ -252,9 +280,31 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
           <div className="flex flex-col items-center rounded-xl border border-slate-700/60 bg-[#0E1629] p-4 lg:col-span-4">
             <div className="mb-2 flex w-full items-center justify-between text-xs">
               <span className="font-bold text-amber-300">背影落點拍打動畫</span>
+              {canManualStrike && !completed && (
+                <span className="font-bold text-rose-300">可直接點擊圖面打屁股</span>
+              )}
             </div>
 
-            <div className="relative w-full max-w-[270px] overflow-hidden rounded-xl border border-slate-700/80 bg-[#0B1221] shadow-xl">
+            <div
+              onClick={canManualStrike && !completed ? triggerManualStrike : undefined}
+              role={canManualStrike && !completed ? 'button' : undefined}
+              tabIndex={canManualStrike && !completed ? 0 : undefined}
+              onKeyDown={
+                canManualStrike && !completed
+                  ? (e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        triggerManualStrike();
+                      }
+                    }
+                  : undefined
+              }
+              className={`relative w-full max-w-[270px] overflow-hidden rounded-xl border bg-[#0B1221] shadow-xl ${
+                canManualStrike && !completed
+                  ? 'cursor-pointer border-rose-400/70 ring-2 ring-rose-500/35 hover:ring-rose-400/70'
+                  : 'border-slate-700/80'
+              }`}
+            >
               <img
                 src={rearSceneImage || CHALLENGER_PUNISH_REAR.image}
                 alt={`${victimName}懲罰背影實況`}
@@ -390,7 +440,11 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
             <div className="rounded-xl border border-amber-400/45 bg-[#0E1629] p-4 shadow-lg">
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="font-black text-amber-300">
-                  {isMultiplayerWinnerView ? '勝方執行懲罰視角' : '老師嘲笑畫面'}
+                  {isMultiplayerWinnerView
+                    ? '勝方執行懲罰視角'
+                    : isMultiplayerMode
+                      ? '勝方嘲諷畫面'
+                      : '老師嘲笑畫面'}
                 </span>
                 <span className="font-bold text-amber-200">嘻嘻♪ 得意嘲笑中</span>
               </div>
@@ -408,25 +462,73 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
                 </div>
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent p-2.5 text-left">
                   <div className="text-[11px] font-semibold text-amber-300">
-                    執行懲罰・{isMultiplayerWinnerView ? '勝方視角' : '關主視角'}
+                    執行懲罰・{isMultiplayerMode ? '1v1 對決勝方' : '關主視角'}
                   </div>
                   <div className="text-sm font-black text-white">{punisherName}</div>
                 </div>
               </div>
               <div className="mt-3 rounded-lg border border-amber-400/30 bg-amber-950/30 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100">
-                {bossPunishLine || '「挑戰失敗就乖乖領受老師的懲罰吧～」'}
+                {(isMultiplayerMode && latestLog) ||
+                  bossPunishLine ||
+                  '「挑戰失敗就乖乖領受懲罰吧～」'}
               </div>
             </div>
 
             {canManualStrike && !completed && (
-              <button
-                type="button"
-                onClick={() => onStrike(activePresets[hits % activePresets.length])}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-500 px-5 py-3 text-sm font-black text-white shadow-lg transition-colors hover:bg-rose-400"
-              >
-                <Hand className="h-4 w-4" />
-                <span>立即執行打屁股</span>
-              </button>
+              <div className="space-y-2.5 rounded-xl border border-rose-400/45 bg-[#0E1629] p-3.5 shadow-lg">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <label htmlFor="mp-winner-taunt" className="font-black text-amber-300">
+                    輸入給「{victimName}」的嘲諷語句（選填）
+                  </label>
+                  {typeof multiplayerRemainSec === 'number' && !isAutoTakeoverActive && (
+                    <span className="font-mono-num font-black text-rose-300">
+                      剩 {multiplayerRemainSec} 秒
+                    </span>
+                  )}
+                </div>
+
+                <input
+                  id="mp-winner-taunt"
+                  type="text"
+                  maxLength={80}
+                  value={customTaunt}
+                  onChange={(e) => setCustomTaunt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      triggerManualStrike();
+                    }
+                  }}
+                  placeholder="輸入想說的話，打這一掌時會同步顯示給對手看⋯⋯"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+
+                <div className="flex flex-wrap gap-1.5">
+                  {WINNER_QUICK_TAUNTS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setCustomTaunt(preset)}
+                      className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] font-bold text-slate-200 transition-colors hover:border-amber-400/70 hover:text-amber-200"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={triggerManualStrike}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-500 px-5 py-3 text-sm font-black text-white shadow-lg transition-colors hover:bg-rose-400 active:scale-[0.99]"
+                >
+                  <Hand className="h-4 w-4" />
+                  <span>
+                    {customTaunt.trim()
+                      ? `送出嘲諷並打第 ${hits + 1} / ${maxHits} 掌`
+                      : `親手執行打屁股（第 ${hits + 1} / ${maxHits} 掌）`}
+                  </span>
+                </button>
+              </div>
             )}
 
             <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-4 text-sm text-rose-200">
@@ -434,10 +536,14 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
                 {completed
                   ? allProtagonistsDefeated
                     ? '所有主角皆已挑戰失敗！'
-                    : isMultiplayerWinnerView
-                      ? `${victimName} 已受罰完畢！`
-                      : `${victimName} 已受罰完畢`
-                  : `${punisherName} 正在執行打屁股懲罰，請稍候⋯⋯`}
+                    : `${victimName} 已受罰完畢！`
+                  : isMultiplayerMode
+                    ? isAutoTakeoverActive
+                      ? '操作時間已到，系統自動接手打完剩餘掌數⋯⋯'
+                      : isMultiplayerWinnerView
+                        ? `輪到你親手執行打屁股懲罰（剩 ${multiplayerRemainSec ?? 0} 秒）`
+                        : `等待勝方「${punisherName}」親手執行懲罰⋯⋯（剩 ${multiplayerRemainSec ?? 0} 秒）`
+                    : `${punisherName} 正在執行打屁股懲罰，請稍候⋯⋯`}
               </p>
               <p className="mt-1 text-xs text-rose-200/80">
                 {completed
@@ -446,7 +552,13 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
                     : allProtagonistsDefeated
                       ? '請先返回關卡大廳，點擊大廳的按鈕進入全員結算畫面。'
                       : '請返回大廳，挑選其他尚能應戰的主角繼續闖關！'
-                  : '請稍候懲罰執行完成'}
+                  : isMultiplayerMode
+                    ? isAutoTakeoverActive
+                      ? '系統將自動完成剩餘懲罰，完成後即可離開。'
+                      : isMultiplayerWinnerView
+                        ? '若倒數結束仍未點擊，系統將自動幫你打完所有懲罰。'
+                        : '勝方執行中，必須等親手打完或超時自動打完後才能退出。'
+                    : '請稍候懲罰執行完成'}
               </p>
             </div>
 
@@ -459,7 +571,9 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
               <Home className="h-4 w-4" />
               <span>
                 {!completed
-                  ? '執行懲罰中...'
+                  ? isMultiplayerMode && !isMultiplayerWinnerView
+                    ? '等待懲罰完成中（無法退出）...'
+                    : '執行懲罰中...'
                   : backButtonLabel
                     ? backButtonLabel
                     : allProtagonistsDefeated

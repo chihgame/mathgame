@@ -103,7 +103,7 @@ export const PROTAGONIST_ROLES: ProtagonistRole[] = [
     name: '黑崎凜',
     tagline: '疾風速算校隊生',
     avatar: '/src/assets/images/protag_5_track_shorts_1796412741862.jpg',
-    awkwardAvatar: '/src/assets/images/protag_5_track_shorts_1796412741862.jpg',
+    awkwardAvatar: '/src/assets/images/protag_5_awkward_1797266961643.jpg',
     rearPunish: {
       image: '/src/assets/images/punish_rear_protag5_track_1796412742722.jpg',
       cx: 152,
@@ -225,6 +225,7 @@ export const CHARACTER_IMAGE_PRESETS: Record<string, GalleryPresetImage[]> = {
   ],
   protag_5: [
     { label: '田徑短褲立繪', url: '/src/assets/images/protag_5_track_shorts_1796412741862.jpg' },
+    { label: '田徑場苦笑特寫', url: '/src/assets/images/protag_5_awkward_1797266961643.jpg' },
     { label: '田徑懲罰背影', url: '/src/assets/images/punish_rear_protag5_track_1796412742722.jpg' },
     { label: '田徑場純藍比基尼終極懲罰', url: '/src/assets/images/rin_special_style_1796443259976.jpg' },
     { label: '藝廊更新終極懲罰', url: '/src/assets/images/protag_5_gallery_special.png' },

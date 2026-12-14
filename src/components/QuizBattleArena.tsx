@@ -58,6 +58,8 @@ export interface ArenaOpponent {
   questionDurationMs: number;
   answered: boolean;
   timedOut: boolean;
+  answeredIndex?: number | null;
+  lastOutcomeTag?: string;
   abilityName: string;
   activeSkillUsed: boolean;
 }
@@ -162,6 +164,17 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
         ),
       )
     : 0;
+
+  const oppPickedIndex =
+    phase === 'REVEAL' &&
+    opponent &&
+    typeof opponent.answeredIndex === 'number' &&
+    opponent.answeredIndex >= 0 &&
+    opponent.answeredIndex <= 3
+      ? opponent.answeredIndex
+      : null;
+  const oppIsCorrectInReveal =
+    phase === 'REVEAL' && Boolean(revealData) && oppPickedIndex === revealData?.correctIndex;
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-5">
@@ -390,22 +403,36 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
                 </span>
                 <span
                   className={`font-mono-num font-black ${
-                    opponent.timedOut
-                      ? 'text-rose-400'
-                      : opponent.answered
+                    phase === 'REVEAL' && revealData
+                      ? oppIsCorrectInReveal
                         ? 'text-emerald-400'
-                        : oppSecondsLeft <= 3
-                          ? 'text-amber-300'
-                          : 'text-sky-300'
+                        : 'text-rose-400'
+                      : opponent.timedOut
+                        ? 'text-rose-400'
+                        : opponent.answered
+                          ? 'text-emerald-400'
+                          : oppSecondsLeft <= 3
+                            ? 'text-amber-300'
+                            : 'text-sky-300'
                   }`}
                 >
                   {phase === 'COUNTDOWN'
                     ? `對手限時 ${Math.round(opponent.questionDurationMs / 1000)} 秒`
-                    : opponent.timedOut
-                      ? '對手已超時'
-                      : opponent.answered
-                        ? '對手已作答'
-                        : `對手剩 ${oppSecondsLeft} 秒`}
+                    : phase === 'REVEAL' && revealData
+                      ? oppPickedIndex !== null
+                        ? `選 ${OPTION_LETTERS[oppPickedIndex]} · ${
+                            oppIsCorrectInReveal
+                              ? '答對'
+                              : opponent.lastOutcomeTag === 'SHIELD_BLOCK'
+                                ? '護盾抵銷'
+                                : '答錯'
+                          }`
+                        : '超時未作答'
+                      : opponent.timedOut
+                        ? '對手已超時'
+                        : opponent.answered
+                          ? '對手已作答'
+                          : `對手剩 ${oppSecondsLeft} 秒`}
                 </span>
               </div>
             </div>
@@ -575,6 +602,42 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
                   <span className="font-bold text-slate-950">解析：</span>
                   {revealData.explanation}
                 </div>
+
+                {isMultiplayer && opponent && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-300/70 pt-2 text-xs font-bold text-slate-800">
+                    <span>
+                      對手「{opponent.name}」的作答：
+                      {oppPickedIndex !== null ? (
+                        <span className="ml-1 font-mono-num text-slate-950">
+                          {OPTION_LETTERS[oppPickedIndex]}. {question.options[oppPickedIndex]}
+                        </span>
+                      ) : (
+                        <span className="ml-1 text-rose-700">超時未作答</span>
+                      )}
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 text-[11px] font-black ${
+                        oppIsCorrectInReveal
+                          ? 'bg-emerald-600 text-white'
+                          : opponent.lastOutcomeTag === 'SHIELD_BLOCK'
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      {oppIsCorrectInReveal
+                        ? opponent.lastOutcomeTag === 'STREAK_HEAL'
+                          ? '對方答對（+1 心）'
+                          : '對方答對'
+                        : opponent.lastOutcomeTag === 'SHIELD_BLOCK'
+                          ? '對方答錯（護盾抵銷）'
+                          : opponent.lastOutcomeTag === 'TRAP_FAIL'
+                            ? '對方答錯（警示題失敗）'
+                            : opponent.timedOut || oppPickedIndex === null
+                              ? '對方超時（-1 心）'
+                              : '對方答錯（-1 心）'}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -584,6 +647,7 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
             {question.options.map((optText, idx) => {
               const isEliminated = eliminatedIndices.includes(idx);
               const isYouPicked = protagonist.answeredIndex === idx;
+              const isOppPicked = phase === 'REVEAL' && isMultiplayer && oppPickedIndex === idx;
               const isCorrect = phase === 'REVEAL' && revealData?.correctIndex === idx;
               const isWrongPicked =
                 phase === 'REVEAL' && isYouPicked && revealData?.correctIndex !== idx;
@@ -600,6 +664,8 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
                   btnStyle = 'border-emerald-400 bg-emerald-500/20 text-emerald-100 ring-2 ring-emerald-400';
                 } else if (isWrongPicked) {
                   btnStyle = 'border-rose-500 bg-rose-500/20 text-rose-100';
+                } else if (isOppPicked) {
+                  btnStyle = 'border-sky-400/80 bg-sky-500/15 text-sky-100';
                 } else {
                   btnStyle = 'border-slate-800 bg-[#11192E] text-slate-400 opacity-75';
                 }
@@ -626,9 +692,11 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
                             ? 'bg-rose-500 text-white'
                             : isYouPicked
                               ? 'bg-amber-400 text-slate-950'
-                              : isEliminated
-                                ? 'bg-slate-900 text-slate-600'
-                                : 'bg-slate-800 text-slate-200 group-hover:bg-amber-400 group-hover:text-slate-950'
+                              : isOppPicked
+                                ? 'bg-sky-400 text-slate-950'
+                                : isEliminated
+                                  ? 'bg-slate-900 text-slate-600'
+                                  : 'bg-slate-800 text-slate-200 group-hover:bg-amber-400 group-hover:text-slate-950'
                       }`}
                     >
                       {OPTION_LETTERS[idx]}
@@ -636,13 +704,24 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
                     <span className="text-base font-bold leading-snug">{optText}</span>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
                     {isEliminated && phase === 'QUESTION' && (
                       <span className="text-[11px] font-bold text-slate-500">已排除</span>
                     )}
                     {isYouPicked && (
                       <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[11px] font-black text-slate-950">
                         你的選擇
+                      </span>
+                    )}
+                    {isOppPicked && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[11px] font-black ${
+                          isCorrect
+                            ? 'bg-sky-400 text-slate-950'
+                            : 'bg-rose-400 text-slate-950'
+                        }`}
+                      >
+                        {isCorrect ? '對手答對' : '對手選錯'}
                       </span>
                     )}
                     {phase === 'REVEAL' && isCorrect && (

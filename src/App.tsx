@@ -624,6 +624,12 @@ export default function App() {
   const mpRecordedRoomRef = useRef<string | null>(null);
   const mpRecordedPunishSyncRef = useRef<string | null>(null);
   const mpQuestionAnchorRef = useRef<{ sig: string; startedAtMs: number } | null>(null);
+  const mpPunishAnchorRef = useRef<{
+    roomCode: string;
+    lastHits: number;
+    activityAtMs: number;
+    autoTakeover: boolean;
+  } | null>(null);
   const mpLastTimeoutAttemptRef = useRef<number>(0);
   const mpLastResolveAttemptRef = useRef<number>(0);
   const mpPrevPhaseRef = useRef<string | null>(null);
@@ -647,13 +653,42 @@ export default function App() {
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const isArenaQuestionActive =
-    mathMatch?.phase === 'QUESTION' || mpRoom?.phase === 'QUESTION';
+    mathMatch?.phase === 'QUESTION' ||
+    mpRoom?.phase === 'QUESTION' ||
+    mpRoom?.phase === 'PUNISHMENT';
   useEffect(() => {
     if (!isArenaQuestionActive) return;
     setNowMs(Date.now());
     const id = setInterval(() => setNowMs(Date.now()), 60);
     return () => clearInterval(id);
   }, [isArenaQuestionActive]);
+
+  const MP_PUNISH_IDLE_TIMEOUT_MS = 20_000;
+  if (!mpRoom || mpRoom.phase !== 'PUNISHMENT') {
+    mpPunishAnchorRef.current = null;
+  } else {
+    const curPunishTarget = mpRoom.settlement.targetPunishHits || GAME_CONFIG.MAX_PUNISH_HITS;
+    if (!mpPunishAnchorRef.current || mpPunishAnchorRef.current.roomCode !== mpRoom.code) {
+      mpPunishAnchorRef.current = {
+        roomCode: mpRoom.code,
+        lastHits: mpRoom.punishHits,
+        activityAtMs: Date.now(),
+        autoTakeover: false,
+      };
+    } else if (mpPunishAnchorRef.current.lastHits !== mpRoom.punishHits) {
+      mpPunishAnchorRef.current.lastHits = mpRoom.punishHits;
+      if (!mpPunishAnchorRef.current.autoTakeover) {
+        mpPunishAnchorRef.current.activityAtMs = Date.now();
+      }
+    }
+    if (
+      !mpPunishAnchorRef.current.autoTakeover &&
+      mpRoom.punishHits < curPunishTarget &&
+      nowMs - mpPunishAnchorRef.current.activityAtMs >= MP_PUNISH_IDLE_TIMEOUT_MS
+    ) {
+      mpPunishAnchorRef.current.autoTakeover = true;
+    }
+  }
 
   useEffect(() => {
     if (!activeRoomCode) {
@@ -1244,10 +1279,10 @@ export default function App() {
       void advanceNextOrFinalizeMatch(code).catch((err) => {
         console.error('advanceNextOrFinalizeMatch failed:', err);
       });
-    }, 2400);
+    }, 3000);
     const retryId = window.setInterval(() => {
       void advanceNextOrFinalizeMatch(code).catch(() => {});
-    }, 2200);
+    }, 2400);
 
     return () => {
       window.clearTimeout(timer);
@@ -1796,6 +1831,23 @@ export default function App() {
             }
           : null;
 
+      const punishAnchor = mpPunishAnchorRef.current;
+      const punishAutoTakeover = Boolean(punishAnchor?.autoTakeover);
+      const punishRemainSec = punishAnchor
+        ? Math.max(
+            0,
+            Math.ceil(
+              (MP_PUNISH_IDLE_TIMEOUT_MS - Math.max(0, nowMs - punishAnchor.activityAtMs)) / 1000,
+            ),
+          )
+        : 20;
+      const mpPunishPresets = [
+        `「啪～」${winnerSlot.name}親手落下一記羞恥輕拍，這下得記住教訓囉！`,
+        `「啪～」隔著內褲拍得紅撲撲的，下次對決可別再失誤啦♪`,
+        `「這題算錯實在太可惜了呢～再補上這掌讓你徹底長記性！」`,
+        `「最後一掌啪地落定！快去複習剛才讓你出糗的錯題詳解吧♪」`,
+      ];
+
       return (
         <div className="min-h-screen bg-[#0B1221]">
           <PunishmentStage
@@ -1827,15 +1879,20 @@ export default function App() {
             }}
             bossPunishLine="「在 1v1 對決中落敗了呢！乖乖接好這頓打屁股懲罰吧！」"
             victimSpeechLine={loserTexts.lossTaunt || myTexts.lossTaunt}
+            presetDescriptions={mpPunishPresets}
             missedReview={missedReview}
             wrongReviews={!isWinner ? mpWrongReviews : []}
             allProtagonistsDefeated={!isWinner && allProtagonistsDefeated}
-            autoStrikeEnabled={isWinner}
-            canManualStrike={isWinner}
+            autoStrikeEnabled={punishAutoTakeover}
+            autoStrikeDelayMs={isWinner ? 750 : 1200}
+            canManualStrike={isWinner && !punishAutoTakeover}
+            isMultiplayerMode={true}
             isMultiplayerWinnerView={isWinner}
+            multiplayerRemainSec={punishRemainSec}
+            isAutoTakeoverActive={punishAutoTakeover}
             backButtonLabel="檢視對戰結算"
             onStrike={(desc) => {
-              if (isWinner) {
+              if (isWinner || punishAutoTakeover) {
                 void deliverMultiplayerPunishStrike(
                   mpRoom.code,
                   desc || `「啪～」第 ${mpRoom.punishHits + 1} 掌落定！`,
@@ -1971,6 +2028,11 @@ export default function App() {
       questionDurationMs: oppSlot.questionDurationMs,
       answered: oppSlot.answeredIndex !== -1,
       timedOut: oppSlot.answeredIndex === -2,
+      answeredIndex:
+        mpRoom.phase === 'REVEAL' && oppSlot.answeredIndex >= 0
+          ? oppSlot.answeredIndex
+          : null,
+      lastOutcomeTag: mpRoom.phase === 'REVEAL' ? oppSlot.lastOutcomeTag : '',
       abilityName: oppAbility.name,
       activeSkillUsed: oppSlot.activeSkillUsed,
     };

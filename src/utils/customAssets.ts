@@ -130,6 +130,13 @@ function sanitizeOverrides(overrides: AllAssetOverrides): AllAssetOverrides {
               break;
             }
           }
+          if (
+            charId === 'protag_5' &&
+            slot === 'AWKWARD' &&
+            img.endsWith('protag_5_track_shorts_1796412741862.jpg')
+          ) {
+            img = `${img.slice(0, -'protag_5_track_shorts_1796412741862.jpg'.length)}protag_5_awkward_1797266961643.jpg`;
+          }
           if (img !== slotVal.image) {
             newCharOv[slot] = { ...slotVal, image: img };
           }
