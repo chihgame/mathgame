@@ -1064,13 +1064,13 @@ export default function App() {
       mpPrevPhaseRef.current = mpRoom.phase;
     }
 
-    if (mpRoom.phase === 'COUNTDOWN' && isHost) {
+    if (mpRoom.phase === 'COUNTDOWN' && isParticipant) {
       const sig = `${mpRoom.code}_CD`;
       if (mpAutoCountdownRef.current !== sig) {
         mpAutoCountdownRef.current = sig;
         const timer = setTimeout(() => {
           void startFirstQuestion(mpRoom.code);
-        }, 1600);
+        }, 1500);
         return () => clearTimeout(timer);
       }
     }

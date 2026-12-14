@@ -785,7 +785,11 @@ export async function submitMatchAnswer(
 
       const isHost = room.hostUid === uid;
       const isGuest = room.guestUid === uid;
-      if (!isHost && !isGuest) return;
+      console.log('submitMatchAnswer attempt:', { uid, isHost, isGuest, chosenIndex, phase: room.phase });
+      if (!isHost && !isGuest) {
+        console.warn('submitMatchAnswer rejected: uid does not match hostUid or guestUid', { uid, hostUid: room.hostUid, guestUid: room.guestUid });
+        return;
+      }
 
       const slotKey = isHost ? 'host' : 'guest';
       const mySlot = isHost ? room.host : room.guest;
