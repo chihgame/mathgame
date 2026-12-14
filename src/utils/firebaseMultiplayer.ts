@@ -98,7 +98,7 @@ const SESSION_UID_STORAGE_KEY = 'math_quiz_mp_session_uid';
 
 export function getMultiplayerSessionUid(): string {
   if (typeof window === 'undefined') return 'mp_server_fallback_001';
-  const existing = window.localStorage.getItem(SESSION_UID_STORAGE_KEY);
+  const existing = window.sessionStorage.getItem(SESSION_UID_STORAGE_KEY);
   if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
     return existing;
   }
@@ -107,7 +107,7 @@ export function getMultiplayerSessionUid(): string {
       ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 20)
       : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
   const generated = `mp_${randomPart}`.slice(0, 48);
-  window.localStorage.setItem(SESSION_UID_STORAGE_KEY, generated);
+  window.sessionStorage.setItem(SESSION_UID_STORAGE_KEY, generated);
   return generated;
 }
 
@@ -540,9 +540,8 @@ export async function joinMatchRoom(params: {
       if (room.phase !== 'WAITING' || room.guestUid !== '') {
         throw new Error('此對戰房間已滿員或已開始測驗。');
       }
-      let effectiveGuestUid = params.guestUid;
-      if (room.hostUid === effectiveGuestUid) {
-        effectiveGuestUid = `${effectiveGuestUid}_g2_${Date.now().toString(36)}`;
+      if (room.hostUid === params.guestUid) {
+        throw new Error('無法加入自己建立的房間，請開啟新分頁或用其他裝置測試。');
       }
       const guestSlot = createActiveSlot(
         params.guestName,
@@ -551,14 +550,14 @@ export async function joinMatchRoom(params: {
         params.guestSocialHandle,
       );
       tx.update(ref, {
-        guestUid: effectiveGuestUid,
+        guestUid: params.guestUid,
         guest: guestSlot,
         phase: 'COUNTDOWN',
         updatedAt: serverTimestamp(),
       });
       return {
         ...room,
-        guestUid: effectiveGuestUid,
+        guestUid: params.guestUid,
         guest: guestSlot,
         phase: 'COUNTDOWN',
       };
@@ -786,11 +785,7 @@ export async function submitMatchAnswer(
 
       const isHost = room.hostUid === uid;
       const isGuest = room.guestUid === uid;
-      console.log('submitMatchAnswer attempt:', { uid, isHost, isGuest, chosenIndex, phase: room.phase });
-      if (!isHost && !isGuest) {
-        console.warn('submitMatchAnswer rejected: uid does not match hostUid or guestUid', { uid, hostUid: room.hostUid, guestUid: room.guestUid });
-        return;
-      }
+      if (!isHost && !isGuest) return;
 
       const slotKey = isHost ? 'host' : 'guest';
       const mySlot = isHost ? room.host : room.guest;
@@ -810,14 +805,7 @@ export async function submitMatchAnswer(
         answeredAtMs: safeRemaining,
       };
 
-      const nowMs = Date.now();
-      const otherDeadlinePassed =
-        otherSlot.answeredIndex === -1 &&
-        nowMs >= room.questionStartedAtMs + otherSlot.questionDurationMs + 2000;
-
-      const finalOtherSlot: MultiplayerPlayerSlot = otherDeadlinePassed
-        ? { ...otherSlot, answeredIndex: -2, answeredAtMs: 0 }
-        : otherSlot;
+      const finalOtherSlot: MultiplayerPlayerSlot = otherSlot;
 
       const bothResolved = finalOtherSlot.answeredIndex !== -1;
 
@@ -853,7 +841,10 @@ export async function submitMatchAnswer(
   }
 }
 
-export async function resolveRoundIfDeadlinePassed(roomCode: string): Promise<void> {
+export async function resolveRoundIfDeadlinePassed(
+  roomCode: string,
+  forceAfterLocalTimeout = false,
+): Promise<void> {
   const code = roomCode.trim().toUpperCase();
   const ref = doc(db, 'mp_rooms', code);
 
@@ -864,8 +855,14 @@ export async function resolveRoundIfDeadlinePassed(roomCode: string): Promise<vo
       const room = snap.data() as MultiplayerRoom;
       if (room.phase !== 'QUESTION') return;
 
+      const bothAlreadyResolved =
+        room.host.answeredIndex !== -1 && room.guest.answeredIndex !== -1;
       const maxDuration = Math.max(room.host.questionDurationMs, room.guest.questionDurationMs);
-      if (Date.now() < room.questionStartedAtMs + maxDuration + 1200) {
+      if (
+        !bothAlreadyResolved &&
+        !forceAfterLocalTimeout &&
+        Date.now() < room.questionStartedAtMs + maxDuration + 1000
+      ) {
         return;
       }
 

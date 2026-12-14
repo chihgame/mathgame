@@ -611,14 +611,36 @@ export default function App() {
   const [mpRoom, setMpRoom] = useState<MultiplayerRoom | null>(null);
   const [mpEliminatedIndices, setMpEliminatedIndices] = useState<number[]>([]);
   const [mpWrongReviews, setMpWrongReviews] = useState<MissedQuestionReview[]>([]);
+  const [mpPendingAnswer, setMpPendingAnswer] = useState<{
+    sig: string;
+    index: number;
+  } | null>(null);
+  const [mpActionError, setMpActionError] = useState<string | null>(null);
   const mpWrongReviewsRef = useRef<MissedQuestionReview[]>([]);
   const mpRecordedWrongKeysRef = useRef<Set<string>>(new Set());
   const mpRecordedRoomRef = useRef<string | null>(null);
-  const mpAutoCountdownRef = useRef<string | null>(null);
-  const mpAutoRevealRef = useRef<string | null>(null);
-  const mpTimeoutSubmittedRef = useRef<string | null>(null);
-  const mpDeadlineCheckedRef = useRef<string | null>(null);
+  const mpRecordedPunishSyncRef = useRef<string | null>(null);
+  const mpQuestionAnchorRef = useRef<{ sig: string; startedAtMs: number } | null>(null);
+  const mpLastTimeoutAttemptRef = useRef<number>(0);
+  const mpLastResolveAttemptRef = useRef<number>(0);
   const mpPrevPhaseRef = useRef<string | null>(null);
+
+  const mpQuestionAnchorSig =
+    mpRoom && mpRoom.phase === 'QUESTION'
+      ? `${mpRoom.code}_Q${mpRoom.questionIndex}_${mpRoom.questionStartedAtMs}`
+      : null;
+  if (!mpQuestionAnchorSig) {
+    mpQuestionAnchorRef.current = null;
+  } else if (mpQuestionAnchorRef.current?.sig !== mpQuestionAnchorSig) {
+    const now = Date.now();
+    const serverStart = mpRoom?.questionStartedAtMs ?? 0;
+    const useLocalNow = !serverStart || Math.abs(now - serverStart) > 2500;
+    mpQuestionAnchorRef.current = {
+      sig: mpQuestionAnchorSig,
+      startedAtMs: useLocalNow ? now : serverStart,
+    };
+  }
+  const mpLocalQuestionStartMs = mpQuestionAnchorRef.current?.startedAtMs ?? Date.now();
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const isArenaQuestionActive =
@@ -658,12 +680,18 @@ export default function App() {
 
   useEffect(() => {
     setMpEliminatedIndices([]);
-  }, [mpRoom?.code, mpRoom?.questionIndex]);
+    setMpPendingAnswer(null);
+    setMpActionError(null);
+    mpLastTimeoutAttemptRef.current = 0;
+    mpLastResolveAttemptRef.current = 0;
+  }, [mpRoom?.code, mpRoom?.phase, mpRoom?.questionIndex]);
 
   useEffect(() => {
     if (!mpRoom || mpRoom.phase === 'WAITING') {
       mpRecordedWrongKeysRef.current.clear();
+      mpWrongReviewsRef.current = [];
       setMpWrongReviews([]);
+      mpRecordedPunishSyncRef.current = null;
     }
   }, [mpRoom?.code, mpRoom?.phase]);
 
@@ -1020,7 +1048,7 @@ export default function App() {
     }
   }, [nowMs, mathMatch]);
 
-  // Multiplayer room phase orchestration (timers, SFX, auto transitions, history recording)
+  // Multiplayer room SFX, wrong-review logging, defeat-lock sync & match history recording
   useEffect(() => {
     if (!mpRoom) {
       mpPrevPhaseRef.current = null;
@@ -1064,25 +1092,38 @@ export default function App() {
       mpPrevPhaseRef.current = mpRoom.phase;
     }
 
-    if (mpRoom.phase === 'COUNTDOWN' && isParticipant) {
-      const sig = `${mpRoom.code}_CD`;
-      if (mpAutoCountdownRef.current !== sig) {
-        mpAutoCountdownRef.current = sig;
-        const timer = setTimeout(() => {
-          void startFirstQuestion(mpRoom.code);
-        }, 1500);
-        return () => clearTimeout(timer);
-      }
-    }
-
-    if (mpRoom.phase === 'REVEAL' && isParticipant) {
-      const sig = `${mpRoom.code}_REV_${mpRoom.questionIndex}`;
-      if (mpAutoRevealRef.current !== sig) {
-        mpAutoRevealRef.current = sig;
-        const timer = setTimeout(() => {
-          void advanceNextOrFinalizeMatch(mpRoom.code);
-        }, 2400);
-        return () => clearTimeout(timer);
+    // Synchronize protagonist defeat status back to Home & Multiplayer Lobby immediately upon losing
+    if (
+      (mpRoom.phase === 'PUNISHMENT' || mpRoom.phase === 'SUMMARY') &&
+      isParticipant &&
+      mpRoom.loserUid === mpSessionUid &&
+      mpRoom.endReason === 'HEARTS_DEPLETED' &&
+      mpRoom.settlement.targetPunishHits > 0
+    ) {
+      const punishSig = `${mpRoom.code}_PUNISH_SYNC_${mySlot.protagonistId}`;
+      if (mpRecordedPunishSyncRef.current !== punishSig) {
+        mpRecordedPunishSyncRef.current = punishSig;
+        const nextStatus: ProtagonistPunishStatus = mpRoom.settlement.isUltimateDefeat
+          ? 'ULTIMATE_PUNISHED'
+          : 'PUNISHED';
+        setProtagonistPunishMap((prevMap) => {
+          const wasAllDefeated = PROTAGONIST_ROLES.every((r) => {
+            const st = prevMap[r.id];
+            return st === 'PUNISHED' || st === 'ULTIMATE_PUNISHED';
+          });
+          const nextMap: Record<string, ProtagonistPunishStatus> = {
+            ...prevMap,
+            [mySlot.protagonistId]: nextStatus,
+          };
+          const isNowAllDefeated = PROTAGONIST_ROLES.every((r) => {
+            const st = nextMap[r.id];
+            return st === 'PUNISHED' || st === 'ULTIMATE_PUNISHED';
+          });
+          if (!wasAllDefeated && isNowAllDefeated) {
+            setAllDefeatedCount((c) => c + 1);
+          }
+          return nextMap;
+        });
       }
     }
 
@@ -1098,21 +1139,6 @@ export default function App() {
           mpRoom.endReason === 'HEARTS_DEPLETED' &&
           mpRoom.settlement.targetPunishHits > 0;
 
-        if (mpRoom.loserUid === mpSessionUid && punished) {
-          const isUltimate = mpRoom.settlement.isUltimateDefeat;
-          const nextStatus: ProtagonistPunishStatus = isUltimate ? 'ULTIMATE_PUNISHED' : 'PUNISHED';
-          setProtagonistPunishMap((prevMap) => {
-            const nextMap = { ...prevMap, [mySlot.protagonistId]: nextStatus };
-            const isNowAllDefeated = PROTAGONIST_ROLES.every((r) => {
-              const st = nextMap[r.id];
-              return st === 'PUNISHED' || st === 'ULTIMATE_PUNISHED';
-            });
-            if (isNowAllDefeated) {
-              setAllDefeatedCount((c) => c + 1);
-            }
-            return nextMap;
-          });
-        }
         appendHistoryRecord({
           id: `mp_${mpRoom.code}_${Date.now()}`,
           timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
@@ -1137,36 +1163,92 @@ export default function App() {
     }
   }, [mpRoom, mpSessionUid, appendHistoryRecord]);
 
-  // Multiplayer own timer expiration & fallback round resolution
+  // Dedicated COUNTDOWN -> QUESTION transition (primitive deps immune to serverTimestamp double-snapshots)
+  useEffect(() => {
+    if (!mpRoom || mpRoom.phase !== 'COUNTDOWN') return;
+    const isParticipant = mpRoom.hostUid === mpSessionUid || mpRoom.guestUid === mpSessionUid;
+    if (!isParticipant || mpRoom.guestUid === '') return;
+
+    const code = mpRoom.code;
+    const timer = window.setTimeout(() => {
+      void startFirstQuestion(code).catch((err) => {
+        console.error('startFirstQuestion failed:', err);
+      });
+    }, 1500);
+    const retryId = window.setInterval(() => {
+      void startFirstQuestion(code).catch(() => {});
+    }, 2000);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(retryId);
+    };
+  }, [mpRoom?.code, mpRoom?.phase, mpRoom?.hostUid, mpRoom?.guestUid, mpSessionUid]);
+
+  // Dedicated REVEAL -> NEXT QUESTION / PUNISHMENT / SUMMARY transition
+  useEffect(() => {
+    if (!mpRoom || mpRoom.phase !== 'REVEAL') return;
+    const isParticipant = mpRoom.hostUid === mpSessionUid || mpRoom.guestUid === mpSessionUid;
+    if (!isParticipant) return;
+
+    const code = mpRoom.code;
+    const timer = window.setTimeout(() => {
+      void advanceNextOrFinalizeMatch(code).catch((err) => {
+        console.error('advanceNextOrFinalizeMatch failed:', err);
+      });
+    }, 2400);
+    const retryId = window.setInterval(() => {
+      void advanceNextOrFinalizeMatch(code).catch(() => {});
+    }, 2200);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(retryId);
+    };
+  }, [
+    mpRoom?.code,
+    mpRoom?.phase,
+    mpRoom?.questionIndex,
+    mpRoom?.hostUid,
+    mpRoom?.guestUid,
+    mpSessionUid,
+  ]);
+
+  // Multiplayer own timer expiration & fallback round resolution (clock-skew safe + retryable)
   useEffect(() => {
     if (!mpRoom || mpRoom.phase !== 'QUESTION') return;
     const isHost = mpRoom.hostUid === mpSessionUid;
     const isGuest = mpRoom.guestUid === mpSessionUid;
-    const isParticipant = isHost || isGuest;
-    if (!isParticipant) return;
+    if (!isHost && !isGuest) return;
     const mySlot = isHost ? mpRoom.host : mpRoom.guest;
 
-    const myDeadline = mpRoom.questionStartedAtMs + mySlot.questionDurationMs;
-    if (mySlot.answeredIndex === -1 && nowMs >= myDeadline) {
-      const sig = `${mpRoom.code}_Q${mpRoom.questionIndex}_TO_${mpSessionUid}`;
-      if (mpTimeoutSubmittedRef.current !== sig) {
-        mpTimeoutSubmittedRef.current = sig;
-        void submitMatchAnswer(mpRoom.code, mpSessionUid, -2, 0);
+    const elapsed = nowMs - mpLocalQuestionStartMs;
+    if (mySlot.answeredIndex === -1 && elapsed >= mySlot.questionDurationMs) {
+      if (nowMs - mpLastTimeoutAttemptRef.current >= 1000) {
+        mpLastTimeoutAttemptRef.current = nowMs;
+        void submitMatchAnswer(mpRoom.code, mpSessionUid, -2, 0).catch((err) => {
+          console.error('submitMatchAnswer timeout failed:', err);
+        });
       }
     }
 
-    const maxDeadline =
-      mpRoom.questionStartedAtMs +
-      Math.max(mpRoom.host.questionDurationMs, mpRoom.guest.questionDurationMs) +
-      1200;
-    if (nowMs >= maxDeadline && isParticipant) {
-      const sig = `${mpRoom.code}_Q${mpRoom.questionIndex}_RES`;
-      if (mpDeadlineCheckedRef.current !== sig) {
-        mpDeadlineCheckedRef.current = sig;
-        void resolveRoundIfDeadlinePassed(mpRoom.code);
+    const bothAnswered =
+      mpRoom.host.answeredIndex !== -1 && mpRoom.guest.answeredIndex !== -1;
+    const maxDuration = Math.max(
+      mpRoom.host.questionDurationMs,
+      mpRoom.guest.questionDurationMs,
+    );
+    if (bothAnswered || elapsed >= maxDuration + 1200) {
+      if (nowMs - mpLastResolveAttemptRef.current >= 1000) {
+        mpLastResolveAttemptRef.current = nowMs;
+        void resolveRoundIfDeadlinePassed(mpRoom.code, elapsed >= maxDuration + 1200).catch(
+          (err) => {
+            console.error('resolveRoundIfDeadlinePassed failed:', err);
+          },
+        );
       }
     }
-  }, [mpRoom, mpSessionUid, nowMs]);
+  }, [mpRoom, mpSessionUid, nowMs, mpLocalQuestionStartMs]);
 
   const mpBeepSecRef = useRef<number>(-1);
   useEffect(() => {
@@ -1177,13 +1259,13 @@ export default function App() {
     const isHost = mpRoom.hostUid === mpSessionUid;
     const mySlot = isHost ? mpRoom.host : mpRoom.guest;
     if (mySlot.answeredIndex !== -1) return;
-    const rem = Math.max(0, mySlot.questionDurationMs - (nowMs - mpRoom.questionStartedAtMs));
+    const rem = Math.max(0, mySlot.questionDurationMs - (nowMs - mpLocalQuestionStartMs));
     const sec = Math.ceil(rem / 1000);
     if (sec >= 1 && sec <= 3 && sec !== mpBeepSecRef.current) {
       mpBeepSecRef.current = sec;
       soundFX.playTick(sec <= 2);
     }
-  }, [mpRoom, mpSessionUid, nowMs]);
+  }, [mpRoom, mpSessionUid, nowMs, mpLocalQuestionStartMs]);
 
   const startBossMatch = useCallback(
     (boss: BossProfile) => {
@@ -1687,7 +1769,7 @@ export default function App() {
             victimSpeechLine={loserTexts.lossTaunt || myTexts.lossTaunt}
             missedReview={missedReview}
             wrongReviews={!isWinner ? mpWrongReviews : []}
-            allProtagonistsDefeated={false}
+            allProtagonistsDefeated={!isWinner && allProtagonistsDefeated}
             autoStrikeEnabled={isWinner}
             canManualStrike={isWinner}
             isMultiplayerWinnerView={isWinner}
@@ -1737,6 +1819,9 @@ export default function App() {
               onBackToMultiplayerLobby: () => {
                 setActiveRoomCode(null);
                 setMpRoom(null);
+                setMpPendingAnswer(null);
+                setMpActionError(null);
+                mpQuestionAnchorRef.current = null;
                 mpWrongReviewsRef.current = [];
                 setMpWrongReviews([]);
                 mpRecordedWrongKeysRef.current.clear();
@@ -1752,24 +1837,19 @@ export default function App() {
       mpRoom.questionIds[mpRoom.questionIndex] ?? '',
       mpRoom.questionOrders[mpRoom.questionIndex] ?? '0,1,2,3',
     );
+    const mpElapsedMs = Math.max(0, nowMs - mpLocalQuestionStartMs);
     const myRemainingMs =
       mpRoom.phase === 'QUESTION'
         ? Math.max(
             0,
-            Math.min(
-              mySlot.questionDurationMs,
-              mySlot.questionDurationMs - (nowMs - mpRoom.questionStartedAtMs),
-            ),
+            Math.min(mySlot.questionDurationMs, mySlot.questionDurationMs - mpElapsedMs),
           )
         : mySlot.questionDurationMs;
     const oppRemainingMs =
       mpRoom.phase === 'QUESTION'
         ? Math.max(
             0,
-            Math.min(
-              oppSlot.questionDurationMs,
-              oppSlot.questionDurationMs - (nowMs - mpRoom.questionStartedAtMs),
-            ),
+            Math.min(oppSlot.questionDurationMs, oppSlot.questionDurationMs - mpElapsedMs),
           )
         : oppSlot.questionDurationMs;
 
@@ -1790,6 +1870,14 @@ export default function App() {
           }
         : null;
 
+    const mpQuestionKey = `${mpRoom.code}_Q${mpRoom.questionIndex}`;
+    const pendingOptForThisQ =
+      mpRoom.phase === 'QUESTION' &&
+      mySlot.answeredIndex === -1 &&
+      mpPendingAnswer?.sig === mpQuestionKey
+        ? mpPendingAnswer.index
+        : null;
+
     const myFighter: ArenaProtagonist = {
       name: mySlot.name,
       tagline: myRole.tagline,
@@ -1801,7 +1889,8 @@ export default function App() {
       correctCount: mySlot.correctCount,
       streak: mySlot.streak,
       maxStreak: mySlot.maxStreak,
-      answeredIndex: mySlot.answeredIndex >= 0 ? mySlot.answeredIndex : null,
+      answeredIndex:
+        mySlot.answeredIndex >= 0 ? mySlot.answeredIndex : pendingOptForThisQ,
       ability: myAbility,
       activeSkillUsed: mySlot.activeSkillUsed,
       shieldUsed: mySlot.shieldUsed,
@@ -1838,6 +1927,20 @@ export default function App() {
 
     return (
       <div className="min-h-screen bg-[#0B1221]">
+        {mpActionError && (
+          <div className="mx-auto max-w-4xl px-4 pt-4">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/60 bg-rose-950/70 px-4 py-2.5 text-xs font-bold text-rose-100">
+              <span>{mpActionError}</span>
+              <button
+                type="button"
+                onClick={() => setMpActionError(null)}
+                className="rounded border border-rose-400/40 bg-rose-900/60 px-2 py-0.5 text-[11px] text-rose-100 hover:bg-rose-800"
+              >
+                關閉
+              </button>
+            </div>
+          </div>
+        )}
         <QuizBattleArena
           phase={mpRoom.phase}
           questionIndex={mpRoom.questionIndex}
@@ -1852,17 +1955,31 @@ export default function App() {
           opponent={arenaOpponent}
           roomCode={mpRoom.code}
           onSelectAnswer={(idx) => {
+            if (
+              mpRoom.phase !== 'QUESTION' ||
+              mySlot.answeredIndex !== -1 ||
+              pendingOptForThisQ !== null
+            ) {
+              return;
+            }
             soundFX.playLockIn();
-            const elapsed = Date.now() - mpRoom.questionStartedAtMs;
-            const rem = Math.max(
-              0,
-              mySlot.questionDurationMs - (elapsed < 0 ? 0 : elapsed),
-            );
-            void submitMatchAnswer(mpRoom.code, mpSessionUid, idx, rem);
+            setMpActionError(null);
+            setMpPendingAnswer({ sig: mpQuestionKey, index: idx });
+            const elapsed = Math.max(0, Date.now() - mpLocalQuestionStartMs);
+            const rem = Math.max(0, mySlot.questionDurationMs - elapsed);
+            void submitMatchAnswer(mpRoom.code, mpSessionUid, idx, rem).catch((err) => {
+              setMpPendingAnswer((prev) => (prev?.sig === mpQuestionKey ? null : prev));
+              setMpActionError(
+                err instanceof Error
+                  ? `送出答案失敗，請重新點選（${err.message.slice(0, 80)}）`
+                  : '送出答案失敗，請重新點選',
+              );
+            });
           }}
           onTriggerActiveAbility={() => {
             if (!currentQ || mySlot.activeSkillUsed || mySlot.answeredIndex !== -1) return;
             soundFX.playLockIn();
+            setMpActionError(null);
             if (myAbility.kind === 'ELIMINATE_TWO' || myAbility.kind === 'ELIMINATE_AND_TIME') {
               const wrongIndices = [0, 1, 2, 3].filter((idx) => idx !== currentQ.correctIndex);
               const rng = createTimeSeededRng({ seedHint: Date.now() });
@@ -1871,9 +1988,23 @@ export default function App() {
                 .slice(0, myAbility.kind === 'ELIMINATE_TWO' ? 2 : 1);
               setMpEliminatedIndices(picked);
             }
-            void triggerPlayerActiveAbility(mpRoom.code, mpSessionUid);
+            void triggerPlayerActiveAbility(mpRoom.code, mpSessionUid).catch((err) => {
+              setMpActionError(
+                err instanceof Error
+                  ? `發動技能失敗（${err.message.slice(0, 80)}）`
+                  : '發動技能失敗',
+              );
+            });
           }}
-          onAdvanceReveal={() => void advanceNextOrFinalizeMatch(mpRoom.code)}
+          onAdvanceReveal={() =>
+            void advanceNextOrFinalizeMatch(mpRoom.code).catch((err) => {
+              setMpActionError(
+                err instanceof Error
+                  ? `推進下一題失敗（${err.message.slice(0, 80)}）`
+                  : '推進下一題失敗',
+              );
+            })
+          }
         />
       </div>
     );
@@ -2345,13 +2476,17 @@ export default function App() {
                             type="button"
                             onClick={() => handleSelectProtagonist(role.id)}
                             className={`group flex flex-col items-center overflow-hidden rounded-xl border-2 p-1.5 text-center transition-all ${
-                              isRoleDefeated
+                              rolePunishStatus === 'ULTIMATE_PUNISHED'
                                 ? isSelected
-                                  ? 'border-rose-400 bg-rose-950/35 shadow-lg shadow-rose-500/20'
-                                  : 'border-rose-500/60 bg-rose-950/20 hover:border-rose-400'
-                                : isSelected
-                                  ? 'border-amber-400 bg-amber-400/15 shadow-lg shadow-amber-500/15'
-                                  : 'border-slate-700/80 bg-[#0E1629]/90 hover:border-slate-500'
+                                  ? 'border-fuchsia-400 bg-fuchsia-950/40 shadow-lg shadow-fuchsia-500/25'
+                                  : 'border-fuchsia-500/70 bg-fuchsia-950/25 hover:border-fuchsia-400'
+                                : isRoleDefeated
+                                  ? isSelected
+                                    ? 'border-rose-400 bg-rose-950/35 shadow-lg shadow-rose-500/20'
+                                    : 'border-rose-500/60 bg-rose-950/20 hover:border-rose-400'
+                                  : isSelected
+                                    ? 'border-amber-400 bg-amber-400/15 shadow-lg shadow-amber-500/15'
+                                    : 'border-slate-700/80 bg-[#0E1629]/90 hover:border-slate-500'
                             }`}
                           >
                             <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg">
@@ -2364,7 +2499,13 @@ export default function App() {
                                 }`}
                               />
                               {isRoleDefeated && (
-                                <div className="absolute inset-x-0 bottom-0 bg-rose-950/90 py-0.5 text-[10px] font-black text-rose-200">
+                                <div
+                                  className={`absolute inset-x-0 bottom-0 py-0.5 text-[10px] font-black ${
+                                    rolePunishStatus === 'ULTIMATE_PUNISHED'
+                                      ? 'bg-fuchsia-950/95 text-fuchsia-200 border-t border-fuchsia-500/50'
+                                      : 'bg-rose-950/90 text-rose-200'
+                                  }`}
+                                >
                                   {rolePunishStatus === 'ULTIMATE_PUNISHED'
                                     ? '終極打屁股'
                                     : '被打屁股了'}
@@ -2394,37 +2535,54 @@ export default function App() {
                     </div>
 
                     {/* Selected Character Ability & Self-Dialogue */}
-                    <div
-                      className={`mt-3 sm:max-w-3xl rounded-xl border px-4 py-2.5 text-xs ${
-                        isSelectedDefeated
-                          ? 'border-rose-500/70 bg-rose-950/30'
-                          : 'border-slate-700/80 bg-[#0E1629]/90'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] leading-relaxed">
-                        <div>
-                          <span className="font-bold text-sky-300">{selectedAbility.name}：</span>
-                          <span className="text-slate-300">{selectedAbility.summary}</span>
+                    {(() => {
+                      const selectedStatus: ProtagonistPunishStatus =
+                        protagonistPunishMap[selectedProtagonistId] ?? 'NORMAL';
+                      const isSelectedDefeated = selectedStatus !== 'NORMAL';
+                      return (
+                        <div
+                          className={`mt-3 sm:max-w-3xl rounded-xl border px-4 py-2.5 text-xs ${
+                            selectedStatus === 'ULTIMATE_PUNISHED'
+                              ? 'border-fuchsia-500/70 bg-fuchsia-950/30'
+                              : isSelectedDefeated
+                                ? 'border-rose-500/70 bg-rose-950/30'
+                                : 'border-slate-700/80 bg-[#0E1629]/90'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] leading-relaxed">
+                            <div>
+                              <span className="font-bold text-sky-300">{selectedAbility.name}：</span>
+                              <span className="text-slate-300">{selectedAbility.summary}</span>
+                            </div>
+                            <span
+                              className={`text-[10px] font-black ${
+                                selectedStatus === 'ULTIMATE_PUNISHED'
+                                  ? 'text-fuchsia-300'
+                                  : isSelectedDefeated
+                                    ? 'text-rose-300'
+                                    : 'text-emerald-300'
+                              }`}
+                            >
+                              {selectedLobbyMonologue.moodLabel}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 border-t border-slate-800/80 pt-1.5 text-xs font-medium leading-relaxed text-slate-100">
+                            <span
+                              className={`font-bold ${
+                                selectedStatus === 'ULTIMATE_PUNISHED'
+                                  ? 'text-fuchsia-300'
+                                  : isSelectedDefeated
+                                    ? 'text-rose-300'
+                                    : 'text-amber-300'
+                              }`}
+                            >
+                              {selectedProtagonist.name}：
+                            </span>
+                            {selectedLobbyMonologue.monologue}
+                          </p>
                         </div>
-                        <span
-                          className={`text-[10px] font-black ${
-                            isSelectedDefeated ? 'text-rose-300' : 'text-emerald-300'
-                          }`}
-                        >
-                          {selectedLobbyMonologue.moodLabel}
-                        </span>
-                      </div>
-                      <p className="mt-1.5 border-t border-slate-800/80 pt-1.5 text-xs font-medium leading-relaxed text-slate-100">
-                        <span
-                          className={`font-bold ${
-                            isSelectedDefeated ? 'text-rose-300' : 'text-amber-300'
-                          }`}
-                        >
-                          {selectedProtagonist.name}：
-                        </span>
-                        {selectedLobbyMonologue.monologue}
-                      </p>
-                    </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -2629,12 +2787,22 @@ export default function App() {
             playerSocialHandle={liveActiveAccount?.instagram ?? ''}
             selectedProtagonistId={selectedProtagonistId}
             onSelectProtagonist={(id) => handleSelectProtagonist(id)}
+            protagonistPunishMap={protagonistPunishMap}
+            allProtagonistsDefeated={allProtagonistsDefeated}
+            onGoToAllDefeated={() => {
+              setShowAllDefeatedScreen(true);
+              setActiveTab('BOSS');
+            }}
             assetOverrides={assetOverrides}
             activeWaitingRoom={mpRoom && mpRoom.phase === 'WAITING' ? mpRoom : null}
             onRoomJoined={(room) => {
               mpRecordedRoomRef.current = null;
+              mpRecordedPunishSyncRef.current = null;
+              mpQuestionAnchorRef.current = null;
               mpWrongReviewsRef.current = [];
               setMpWrongReviews([]);
+              setMpPendingAnswer(null);
+              setMpActionError(null);
               mpRecordedWrongKeysRef.current.clear();
               setMpRoom(room);
               setActiveRoomCode(room.code);
@@ -2642,6 +2810,10 @@ export default function App() {
             onRoomCancelled={() => {
               setActiveRoomCode(null);
               setMpRoom(null);
+              setMpPendingAnswer(null);
+              setMpActionError(null);
+              mpQuestionAnchorRef.current = null;
+              mpRecordedPunishSyncRef.current = null;
               mpWrongReviewsRef.current = [];
               setMpWrongReviews([]);
               mpRecordedWrongKeysRef.current.clear();

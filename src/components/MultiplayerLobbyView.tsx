@@ -13,7 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import { PROTAGONIST_ROLES } from '../clientAssets';
-import { GAME_CONFIG, getProtagonistAbility } from '../shared/gameData';
+import {
+  GAME_CONFIG,
+  getProtagonistAbility,
+  type ProtagonistPunishStatus,
+} from '../shared/gameData';
 import {
   resolveProtagonistWithOverrides,
   type AllAssetOverrides,
@@ -39,6 +43,9 @@ interface MultiplayerLobbyViewProps {
   playerSocialHandle?: string;
   selectedProtagonistId: string;
   onSelectProtagonist: (protagonistId: string) => void;
+  protagonistPunishMap: Record<string, ProtagonistPunishStatus>;
+  allProtagonistsDefeated: boolean;
+  onGoToAllDefeated: () => void;
   assetOverrides: AllAssetOverrides;
   activeWaitingRoom: MultiplayerRoom | null;
   onRoomJoined: (room: MultiplayerRoom) => void;
@@ -52,6 +59,9 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   playerSocialHandle = '',
   selectedProtagonistId,
   onSelectProtagonist,
+  protagonistPunishMap,
+  allProtagonistsDefeated,
+  onGoToAllDefeated,
   assetOverrides,
   activeWaitingRoom,
   onRoomJoined,
@@ -171,6 +181,12 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   };
 
   const selectedAbility = getProtagonistAbility(selectedProtagonistId);
+  const selectedStatus: ProtagonistPunishStatus =
+    protagonistPunishMap[selectedProtagonistId] ?? 'NORMAL';
+  const isSelectedDefeated = selectedStatus !== 'NORMAL';
+  const selectedBaseRole =
+    PROTAGONIST_ROLES.find((r) => r.id === selectedProtagonistId) ?? PROTAGONIST_ROLES[0];
+  const cannotPlayMatch = allProtagonistsDefeated || isSelectedDefeated;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-4 pt-6">
@@ -293,13 +309,36 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
         </section>
       ) : (
         <>
+          {/* Defeat Lock Banners synced with Home */}
+          {allProtagonistsDefeated ? (
+            <div className="flex flex-col items-center justify-between gap-4 rounded-2xl border-2 border-rose-500 bg-rose-950/55 px-5 py-4 shadow-xl sm:flex-row">
+              <div className="text-xs leading-relaxed text-rose-100">
+                <span className="block text-sm font-black text-white">
+                  全 {PROTAGONIST_ROLES.length} 位主角皆已落敗受罰！
+                </span>
+                所有主角都被打屁股了，目前無法進行連線對戰。請先進入遊戲結束畫面重新開始新輪次。
+              </div>
+              <button
+                type="button"
+                onClick={onGoToAllDefeated}
+                className="shrink-0 rounded-xl bg-rose-500 px-4 py-2.5 text-xs font-black text-white hover:bg-rose-400"
+              >
+                前往結算並重新開始
+              </button>
+            </div>
+          ) : isSelectedDefeated ? (
+            <div className="rounded-2xl border border-rose-500/70 bg-rose-950/45 px-5 py-3.5 text-xs font-bold text-rose-100">
+              「{selectedBaseRole.name}」已在對戰或關卡中落敗被打屁股，無法再選擇出戰！請點選下方其他尚未受罰的主角。
+            </div>
+          ) : null}
+
           {/* Step 1: Protagonist Selection */}
           <section className="rounded-2xl border border-slate-700/80 bg-[#162038] p-5 shadow-xl">
             <div className="mb-3 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
               <div>
                 <h3 className="flex items-center gap-1.5 text-base font-black text-white">
                   <Sparkles className="h-4 w-4 text-amber-400" />
-                  <span>1. 選擇連線出戰主角（全 {PROTAGONIST_ROLES.length} 位自由選用）</span>
+                  <span>1. 選擇連線出戰主角（已與首頁受罰狀態同步）</span>
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-300">
                   目前技能：<span className="font-bold text-sky-300">{selectedAbility.name}</span>（
@@ -314,28 +353,59 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                 const role = resolveProtagonistWithOverrides(baseRole, assetOverrides);
                 const ability = getProtagonistAbility(role.id);
                 const isSelected = role.id === selectedProtagonistId;
+                const roleStatus: ProtagonistPunishStatus =
+                  protagonistPunishMap[role.id] ?? 'NORMAL';
+                const isRoleDefeated = roleStatus !== 'NORMAL';
+                const portraitSrc =
+                  roleStatus === 'ULTIMATE_PUNISHED'
+                    ? role.specialPunish.image
+                    : roleStatus === 'PUNISHED'
+                      ? role.rearPunish.image
+                      : role.avatar;
+                const portraitClass =
+                  roleStatus === 'ULTIMATE_PUNISHED'
+                    ? role.specialPunishClass
+                    : roleStatus === 'PUNISHED'
+                      ? role.punishClass
+                      : role.avatarClass;
                 return (
                   <button
                     key={role.id}
                     type="button"
+                    disabled={isRoleDefeated}
                     onClick={() => onSelectProtagonist(role.id)}
                     className={`flex flex-col gap-1.5 rounded-xl border p-2 text-left transition-all ${
-                      isSelected
-                        ? 'border-amber-400 bg-amber-400/15 ring-2 ring-amber-400/30'
-                        : 'border-slate-700/80 bg-[#0E1629] hover:border-slate-500'
+                      isRoleDefeated
+                        ? 'cursor-not-allowed border-rose-500/60 bg-rose-950/30 opacity-75'
+                        : isSelected
+                          ? 'border-amber-400 bg-amber-400/15 ring-2 ring-amber-400/30'
+                          : 'border-slate-700/80 bg-[#0E1629] hover:border-slate-500'
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <img
-                        src={role.avatar}
-                        alt={role.name}
-                        referrerPolicy="no-referrer"
-                        className={`h-12 w-10 shrink-0 rounded-lg border border-slate-700 object-cover ${role.avatarClass}`}
-                      />
+                      <div className="relative h-12 w-10 shrink-0 overflow-hidden rounded-lg border border-slate-700">
+                        <img
+                          src={portraitSrc}
+                          alt={role.name}
+                          referrerPolicy="no-referrer"
+                          className={`h-full w-full object-cover ${portraitClass} ${
+                            isRoleDefeated ? 'brightness-75' : ''
+                          }`}
+                        />
+                        {isRoleDefeated && (
+                          <span className="absolute inset-x-0 bottom-0 bg-rose-950/90 text-center text-[8px] font-black text-rose-200">
+                            {roleStatus === 'ULTIMATE_PUNISHED' ? '終極受罰' : '被打屁股'}
+                          </span>
+                        )}
+                      </div>
                       <div className="min-w-0">
                         <div className="truncate text-xs font-black text-white">{role.name}</div>
-                        <div className="truncate text-[10px] font-bold text-sky-300">
-                          {ability.name}
+                        <div
+                          className={`truncate text-[10px] font-bold ${
+                            isRoleDefeated ? 'text-rose-300' : 'text-sky-300'
+                          }`}
+                        >
+                          {isRoleDefeated ? '已敗北不可選' : ability.name}
                         </div>
                       </div>
                     </div>
@@ -392,8 +462,8 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                 <button
                   type="button"
                   onClick={handleQuickMatch}
-                  disabled={busyAction !== null}
-                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-3 text-sm font-black text-slate-950 shadow-lg transition-colors hover:bg-amber-300 disabled:opacity-50"
+                  disabled={busyAction !== null || cannotPlayMatch}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-3 text-sm font-black text-slate-950 shadow-lg transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Play className="h-4 w-4" />
                   <span>{busyAction === 'QUICK' ? '正在配對中⋯⋯' : '一鍵快速配對'}</span>
@@ -401,8 +471,8 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                 <button
                   type="button"
                   onClick={handleCreateRoom}
-                  disabled={busyAction !== null}
-                  className="flex items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 py-3 text-sm font-black text-slate-950 shadow-lg transition-colors hover:bg-emerald-300 disabled:opacity-50"
+                  disabled={busyAction !== null || cannotPlayMatch}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 py-3 text-sm font-black text-slate-950 shadow-lg transition-colors hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Plus className="h-4 w-4" />
                   <span>
@@ -434,8 +504,8 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleJoinCode()}
-                    disabled={busyAction !== null || joinCode.trim().length < 4}
-                    className="rounded-xl bg-sky-400 px-4 py-2.5 text-xs font-black text-slate-950 transition-colors hover:bg-sky-300 disabled:opacity-40"
+                    disabled={busyAction !== null || joinCode.trim().length < 4 || cannotPlayMatch}
+                    className="rounded-xl bg-sky-400 px-4 py-2.5 text-xs font-black text-slate-950 transition-colors hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     加入房間
                   </button>
@@ -506,9 +576,9 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
 
                         <button
                           type="button"
-                          disabled={isSelfHost || busyAction !== null}
+                          disabled={isSelfHost || busyAction !== null || cannotPlayMatch}
                           onClick={() => handleJoinCode(room.code)}
-                          className="shrink-0 rounded-xl bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:opacity-40"
+                          className="shrink-0 rounded-xl bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           {isSelfHost ? '你的房間' : '接受挑戰'}
                         </button>
