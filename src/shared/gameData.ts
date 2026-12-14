@@ -615,32 +615,62 @@ export function getRolePunishPresets(
   }
 }
 
-let rngInvocationCounter = 0;
+const CSPRNG_BUFFER_SIZE = 256;
+const csprngBuffer = new Uint32Array(CSPRNG_BUFFER_SIZE);
+let csprngCursor = CSPRNG_BUFFER_SIZE;
+let fallbackEntropyState = 0x9e3779b9;
 
-function mixSeed32(seed: number): number {
-  let z = (seed | 0) + 0x9e3779b9;
-  z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
-  z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35);
-  return (z ^ (z >>> 16)) >>> 0;
-}
-
-function hashString32(input: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
+function nextTrueRandomUint32(): number {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    if (csprngCursor >= CSPRNG_BUFFER_SIZE) {
+      cryptoObj.getRandomValues(csprngBuffer);
+      csprngCursor = 0;
+    }
+    return csprngBuffer[csprngCursor++] >>> 0;
   }
-  return h >>> 0;
+
+  // Fallback only if Web Crypto is unavailable
+  const now = Date.now() >>> 0;
+  const perf =
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? Math.floor(performance.now() * 1000) >>> 0
+      : 0;
+  const mathPart = Math.floor(Math.random() * 0x100000000) >>> 0;
+  fallbackEntropyState = (Math.imul(fallbackEntropyState ^ now ^ perf, 0x85ebca6b) + 0x6d2b79f5) >>> 0;
+  return (fallbackEntropyState ^ mathPart) >>> 0;
 }
 
-function createMulberry32(seed: number): () => number {
-  let state = mixSeed32(seed) || 0x6d2b79f5;
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/**
+ * True uniform 53-bit floating point random number in [0, 1) backed by crypto.getRandomValues.
+ */
+function trueRandomFloat(): number {
+  const hi = nextTrueRandomUint32() >>> 5; // 27 bits
+  const lo = nextTrueRandomUint32() >>> 6; // 26 bits
+  return (hi * 67108864 + lo) / 9007199254740992;
+}
+
+/**
+ * Unbiased uniform integer in [0, maxExclusive - 1] using rejection sampling (eliminates modulo bias).
+ */
+function randomInt(maxExclusive: number, rng?: () => number): number {
+  if (!Number.isFinite(maxExclusive) || maxExclusive <= 1) return 0;
+  const bound = Math.floor(maxExclusive);
+  const useDefaultCsprng = !rng || rng === trueRandomFloat;
+
+  if (bound <= 0x100000000) {
+    const limit = Math.floor(0x100000000 / bound) * bound;
+    while (true) {
+      const candidate = useDefaultCsprng
+        ? nextTrueRandomUint32()
+        : Math.floor(rng!() * 0x100000000) >>> 0;
+      if (candidate < limit) {
+        return candidate % bound;
+      }
+    }
+  }
+
+  return Math.min(bound - 1, Math.floor((useDefaultCsprng ? trueRandomFloat() : rng!()) * bound));
 }
 
 export interface MultiParamSeedContext {
@@ -651,59 +681,12 @@ export interface MultiParamSeedContext {
   seedHint?: number;
 }
 
-export function createTimeSeededRng(seedHintOrContext?: number | MultiParamSeedContext): () => number {
-  rngInvocationCounter = (rngInvocationCounter + 1) >>> 0;
-  const nowMs = Date.now();
-  const loTime = nowMs & 0xffffffff;
-  const hiTime = Math.floor(nowMs / 0x100000000) & 0xffffffff;
-  const perfNow =
-    typeof performance !== 'undefined' && typeof performance.now === 'function'
-      ? Math.floor(performance.now() * 1000) >>> 0
-      : 0;
-
-  let cryptoEnt = 0;
-  try {
-    if (typeof globalThis.crypto?.getRandomValues === 'function') {
-      const buf = new Uint32Array(2);
-      globalThis.crypto.getRandomValues(buf);
-      cryptoEnt = (buf[0] ^ Math.imul(buf[1], 0x9e3779b1)) >>> 0;
-    }
-  } catch {
-    cryptoEnt = 0;
-  }
-
-  const mathSalt = Math.floor(Math.random() * 0xffffffff) >>> 0;
-  let paramMix = 0;
-  if (typeof seedHintOrContext === 'number' && Number.isFinite(seedHintOrContext)) {
-    paramMix = mixSeed32(seedHintOrContext >>> 0);
-  } else if (seedHintOrContext && typeof seedHintOrContext === 'object') {
-    const stageWeight = Math.imul((seedHintOrContext.stageNumber ?? 1) + 7, 0x27d4eb2d);
-    const bossWeight = seedHintOrContext.bossId ? hashString32(seedHintOrContext.bossId) : 0;
-    const protagWeight = seedHintOrContext.protagonistId
-      ? hashString32(seedHintOrContext.protagonistId)
-      : 0;
-    const cooldownWeight = Math.imul((seedHintOrContext.cooldownCount ?? 0) + 13, 0x165667b1);
-    const hintWeight =
-      typeof seedHintOrContext.seedHint === 'number' && Number.isFinite(seedHintOrContext.seedHint)
-        ? seedHintOrContext.seedHint >>> 0
-        : 0;
-    paramMix =
-      (mixSeed32(stageWeight ^ bossWeight) ^
-        mixSeed32(protagWeight ^ cooldownWeight) ^
-        mixSeed32(hintWeight)) >>>
-      0;
-  }
-
-  const combinedSeed =
-    (mixSeed32(loTime) ^
-      mixSeed32(hiTime + rngInvocationCounter * 0x45d9f3b) ^
-      mixSeed32(perfNow) ^
-      paramMix ^
-      cryptoEnt ^
-      mathSalt) >>>
-    0;
-
-  return createMulberry32(combinedSeed);
+/**
+ * Returns a true-random generator backed by Web Crypto CSPRNG (every call reads fresh entropy).
+ * Parameter kept optional for backward compatibility with callers.
+ */
+export function createTimeSeededRng(_seedHintOrContext?: number | MultiParamSeedContext): () => number {
+  return trueRandomFloat;
 }
 
 export function shuffleArray<T>(
@@ -712,7 +695,7 @@ export function shuffleArray<T>(
 ): T[] {
   const arr = [...items];
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
+    const j = randomInt(i + 1, rng);
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
@@ -821,7 +804,7 @@ export function createShuffledQuestionDeck(
   );
 }
 
-const RECENT_QUESTION_COOLDOWN = 40;
+const RECENT_QUESTION_COOLDOWN = 60;
 
 /**
  * Stage-based difficulty probability weights for standard (non-trap, non-giveaway) questions.
@@ -853,13 +836,14 @@ function sampleTargetDifficulty(
 }
 
 /**
- * Uniform + Silent Stage-Weighted Question Selection:
- * 1. Every stage guarantees at least 3 trap warning questions (`isTrapWarning`) drawn from
- *    `isTrapCandidate` across ALL grades (1-6), covering overly simple items & little traps.
- * 2. All remaining slots (7 of 10) are decided by probability:
+ * True-Random Unbiased + Silent Stage-Weighted Question Selection:
+ * 1. Every stage guarantees at least 3 trap warning questions (`isTrapWarning`) drawn uniformly
+ *    at random from `isTrapCandidate` across ALL grades (1-6).
+ * 2. All remaining slots (7 of 10) are decided probabilistically with CSPRNG sampling:
  *    - Probabilistic chance to roll extra red-border trap questions,
- *    - Probabilistic chance to roll giveaway questions (`isGiveawayCandidate`),
- *    - Otherwise draw standard questions silently weighted by `getStageDifficultyWeights(stageNumber)`.
+ *    - Probabilistic chance to roll giveaway / easy questions (`isGiveawayCandidate`),
+ *    - Otherwise draw standard questions silently weighted by `getStageDifficultyWeights(stageNumber)`
+ *      and uniformly sampled among all eligible candidates in the deck.
  */
 export function pickFairMatchQuestions(
   deckIds: readonly string[],
@@ -879,6 +863,11 @@ export function pickFairMatchQuestions(
 
   const rng = createTimeSeededRng(contextObj);
   const stageNum = Math.max(1, contextObj.stageNumber ?? 1);
+  const validRecent = recentIds
+    .filter((id) => TRIVIA_BY_ID.has(id))
+    .slice(-RECENT_QUESTION_COOLDOWN);
+  const cooldownSet = new Set<string>(validRecent);
+
   const seenInDeck = new Set<string>();
   const validDeck: string[] = [];
   for (const id of deckIds) {
@@ -893,10 +882,6 @@ export function pickFairMatchQuestions(
       ? shuffleArray(validDeck, rng)
       : createShuffledQuestionDeck(contextObj);
 
-  const validRecent = recentIds
-    .filter((id) => TRIVIA_BY_ID.has(id))
-    .slice(-RECENT_QUESTION_COOLDOWN);
-  const cooldownSet = new Set<string>(validRecent);
   const chosenIds = new Set<string>();
   const categoryCountInMatch = new Map<TriviaCategory, number>();
 
@@ -905,7 +890,8 @@ export function pickFairMatchQuestions(
     preferNoCooldown: boolean,
     maxPerCat: number,
   ): TriviaQuestion | null => {
-    const findInDeck = (deck: string[], honorCd: boolean, capCat: number): TriviaQuestion | null => {
+    const pickRandomInDeck = (deck: string[], honorCd: boolean, capCat: number): TriviaQuestion | null => {
+      const candidates: TriviaQuestion[] = [];
       for (let i = 0; i < deck.length; i++) {
         const id = deck[i];
         if (chosenIds.has(id)) continue;
@@ -913,27 +899,25 @@ export function pickFairMatchQuestions(
         const q = TRIVIA_BY_ID.get(id);
         if (!q || !predicate(q)) continue;
         if ((categoryCountInMatch.get(q.category) ?? 0) >= capCat) continue;
-        return q;
+        candidates.push(q);
       }
-      return null;
+      if (candidates.length === 0) return null;
+      return candidates[randomInt(candidates.length, rng)];
     };
 
-    let found = findInDeck(workingDeck, preferNoCooldown, maxPerCat);
+    let found = pickRandomInDeck(workingDeck, preferNoCooldown, maxPerCat);
     if (!found && preferNoCooldown) {
-      found = findInDeck(workingDeck, false, maxPerCat);
+      found = pickRandomInDeck(workingDeck, false, maxPerCat);
     }
     if (!found) {
-      found = findInDeck(workingDeck, false, count);
+      found = pickRandomInDeck(workingDeck, false, count);
     }
     if (!found) {
-      // Refill from full bank shuffled so trap/giveaway or weighted items never starve
-      const backupDeck = createShuffledQuestionDeck({
-        ...contextObj,
-        seedHint: (contextObj.seedHint ?? 0) ^ Math.floor(rng() * 0xffffffff),
-      });
+      // Refill from full bank shuffled uniformly so trap/giveaway or weighted items never starve
+      const backupDeck = createShuffledQuestionDeck(contextObj);
       found =
-        findInDeck(backupDeck, true, maxPerCat) ??
-        findInDeck(backupDeck, false, count);
+        pickRandomInDeck(backupDeck, true, maxPerCat) ??
+        pickRandomInDeck(backupDeck, false, count);
       if (workingDeck.length === 0) {
         workingDeck = backupDeck;
       }
@@ -968,7 +952,7 @@ export function pickFairMatchQuestions(
 
   for (let i = 0; i < remainingSlots; i++) {
     const roll = rng();
-    if (roll < 0.2) {
+    if (roll < 0.24) {
       // Probabilistic additional red-border trap question
       const picked =
         pullOneFromPool((q) => Boolean(q.isTrapCandidate), true, 4) ??
@@ -977,8 +961,8 @@ export function pickFairMatchQuestions(
         trapItems.push({ ...picked, isTrapWarning: true, isGiveaway: false });
         continue;
       }
-    } else if (roll < 0.38) {
-      // Probabilistic giveaway / overly-simple question
+    } else if (roll < 0.46) {
+      // Probabilistic giveaway / easy question
       const picked =
         pullOneFromPool((q) => Boolean(q.isGiveawayCandidate), true, 3) ??
         pullOneFromPool((q) => q.difficulty === 'EASY', true, 4);
@@ -999,10 +983,7 @@ export function pickFairMatchQuestions(
   }
 
   if (workingDeck.length === 0) {
-    workingDeck = createShuffledQuestionDeck({
-      ...contextObj,
-      seedHint: (contextObj.seedHint ?? 0) ^ Math.floor(rng() * 0xffffffff),
-    });
+    workingDeck = createShuffledQuestionDeck(contextObj);
   }
 
   // Keep Q1 non-trap whenever available; mix remaining non-traps & all traps randomly across Q2..Q10

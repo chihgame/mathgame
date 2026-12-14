@@ -150,7 +150,7 @@ interface MathMatchState {
 }
 
 const STORAGE_KEY = 'math_quiz_profile_v1';
-const QUESTION_DECK_STORAGE_KEY = 'math_quiz_question_deck_v1';
+const QUESTION_DECK_STORAGE_KEY = 'math_quiz_question_deck_v2';
 
 interface SavedQuestionDeckState {
   deck: string[];
