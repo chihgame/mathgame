@@ -995,7 +995,7 @@ export const MATH_QUESTIONS_PART_B: MathQuestionSeed[] = [
     grade: 2,
     difficulty: 'EASY',
     question: '1 公斤的棉花和 1 公克的鐵塊，哪一個比較輕？',
-    options: ['棉花', '鐵塊', '一樣清', '無法比較'],
+    options: ['棉花', '鐵塊', '一樣輕', '無法比較'],
     correctIndex: 1,
     explanation: '1 公斤 跟 1公克，要小心喔！',
     isTrapCandidate: true,
