@@ -95,6 +95,25 @@ export async function testFirestoreConnection(): Promise<boolean> {
 void testFirestoreConnection();
 
 const SESSION_UID_STORAGE_KEY = 'math_quiz_mp_session_uid';
+const WAITING_ROOM_STORAGE_KEY = 'math_quiz_mp_waiting_room_code';
+export const WAITING_ROOM_MAX_AGE_MS = 5 * 60 * 1000;
+export const WAITING_ROOM_PRESENCE_GRACE_MS = 20_000;
+export const WAITING_ROOM_PRESENCE_STALE_MS = 65_000;
+
+export function getSavedWaitingRoomCode(): string | null {
+  if (typeof window === 'undefined') return null;
+  const code = window.sessionStorage.getItem(WAITING_ROOM_STORAGE_KEY);
+  return code && /^[A-Z0-9]{4,8}$/.test(code) ? code : null;
+}
+
+export function saveWaitingRoomCode(roomCode: string | null): void {
+  if (typeof window === 'undefined') return;
+  if (!roomCode) {
+    window.sessionStorage.removeItem(WAITING_ROOM_STORAGE_KEY);
+  } else {
+    window.sessionStorage.setItem(WAITING_ROOM_STORAGE_KEY, roomCode.trim().toUpperCase());
+  }
+}
 
 export function getMultiplayerSessionUid(): string {
   if (typeof window === 'undefined') return 'mp_server_fallback_001';
@@ -198,6 +217,7 @@ export interface MultiplayerRoom {
   settlement: MultiplayerSettlement;
   punishHits: number;
   punishLog: string[];
+  createdAtMs?: number;
 }
 
 export interface MultiplayerPreset {
@@ -378,24 +398,79 @@ export function subscribeOnlinePresence(
   );
 }
 
+async function isHostActivelyWaitingInRoom(
+  hostUid: string,
+  roomCreatedAtMs: number,
+  nowMs: number,
+): Promise<boolean> {
+  const ageMs = roomCreatedAtMs > 0 ? Math.max(0, nowMs - roomCreatedAtMs) : 0;
+  if (ageMs > WAITING_ROOM_MAX_AGE_MS) return false;
+  if (ageMs < WAITING_ROOM_PRESENCE_GRACE_MS) return true;
+  try {
+    const snap = await getDoc(doc(db, 'mp_presence', hostUid));
+    if (!snap.exists()) return false;
+    const d = snap.data();
+    if (d.status !== 'MATCHING') return false;
+    const updatedMs =
+      typeof d.updatedAt?.toMillis === 'function' ? d.updatedAt.toMillis() : 0;
+    if (updatedMs > 0 && nowMs - updatedMs > WAITING_ROOM_PRESENCE_STALE_MS) {
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export async function deleteStaleWaitingRoom(roomCode: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const room = snap.data() as MultiplayerRoom;
+    if (room.phase === 'WAITING' && room.guestUid === '') {
+      await deleteDoc(ref);
+    }
+  } catch {
+    // Ignore errors if already started or deleted
+  }
+}
+
 export async function cleanUpAllTestRooms(): Promise<void> {
   try {
-    const q = query(collection(db, 'mp_rooms'), limit(50));
+    const q = query(
+      collection(db, 'mp_rooms'),
+      where('isPublic', '==', true),
+      where('phase', '==', 'WAITING'),
+      limit(50),
+    );
     const snap = await getDocs(q);
     const now = Date.now();
     for (const docSnap of snap.docs) {
       const d = docSnap.data() as MultiplayerRoom;
+      if (d.guestUid !== '') continue;
       const name = String(d.host?.name ?? '').toLowerCase();
-      const createdAtMs = typeof (d as any).createdAt?.toMillis === 'function' ? (d as any).createdAt.toMillis() : 0;
-      const isStaleWaiting = d.phase === 'WAITING' && createdAtMs > 0 && now - createdAtMs > 30 * 60 * 1000;
-      if (
+      const createdAtMs =
+        typeof (d as any).createdAt?.toMillis === 'function'
+          ? (d as any).createdAt.toMillis()
+          : 0;
+      const isTestName =
         name.includes('hostplayer') ||
         name.includes('testhost') ||
         name.includes('test') ||
         name === 'host' ||
-        name === 'player' ||
-        isStaleWaiting
-      ) {
+        name === 'player';
+      if (isTestName) {
+        await deleteDoc(docSnap.ref).catch(() => {});
+        continue;
+      }
+      const hostStillWaiting = await isHostActivelyWaitingInRoom(
+        d.hostUid,
+        createdAtMs,
+        now,
+      );
+      if (!hostStillWaiting) {
         await deleteDoc(docSnap.ref).catch(() => {});
       }
     }
@@ -416,21 +491,30 @@ export function subscribeWaitingRooms(
   return onSnapshot(
     q,
     (snapshot) => {
+      const now = Date.now();
       const list: MultiplayerRoom[] = [];
       snapshot.forEach((docSnap) => {
-        const d = docSnap.data() as MultiplayerRoom;
-        const name = String(d.host?.name ?? '').toLowerCase();
-        if (
+        const raw = docSnap.data() as MultiplayerRoom & {
+          createdAt?: { toMillis?: () => number };
+        };
+        const createdAtMs =
+          typeof raw.createdAt?.toMillis === 'function' ? raw.createdAt.toMillis() : now;
+        const name = String(raw.host?.name ?? '').toLowerCase();
+        const isTestName =
           name.includes('hostplayer') ||
           name.includes('testhost') ||
           name.includes('test') ||
           name === 'host' ||
-          name === 'player'
-        ) {
+          name === 'player';
+        const isExpired = createdAtMs > 0 && now - createdAtMs > WAITING_ROOM_MAX_AGE_MS;
+        if (isTestName || isExpired) {
           void deleteDoc(docSnap.ref).catch(() => {});
           return;
         }
-        list.push(d);
+        list.push({
+          ...raw,
+          createdAtMs,
+        });
       });
       onUpdate(list);
     },
@@ -585,8 +669,24 @@ export async function quickMatchOrCreateRoom(params: {
       limit(15),
     );
     const snap = await getDocs(q);
+    const now = Date.now();
     for (const docSnap of snap.docs) {
-      const candidate = docSnap.data() as MultiplayerRoom;
+      const candidate = docSnap.data() as MultiplayerRoom & {
+        createdAt?: { toMillis?: () => number };
+      };
+      const createdAtMs =
+        typeof candidate.createdAt?.toMillis === 'function'
+          ? candidate.createdAt.toMillis()
+          : 0;
+      const hostActive = await isHostActivelyWaitingInRoom(
+        candidate.hostUid,
+        createdAtMs,
+        now,
+      );
+      if (!hostActive && candidate.guestUid === '') {
+        await deleteDoc(docSnap.ref).catch(() => {});
+        continue;
+      }
       if (candidate.hostUid !== params.uid && candidate.guestUid === '') {
         try {
           const joined = await joinMatchRoom({

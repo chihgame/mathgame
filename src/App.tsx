@@ -77,8 +77,11 @@ import {
   completeMultiplayerPunishment,
   deliverMultiplayerPunishStrike,
   getMultiplayerSessionUid,
+  getSavedWaitingRoomCode,
+  leaveWaitingRoom,
   removePresence,
   resolveRoundIfDeadlinePassed,
+  saveWaitingRoomCode,
   startFirstQuestion,
   submitMatchAnswer,
   subscribeRoom,
@@ -663,8 +666,53 @@ export default function App() {
     return () => unsub();
   }, [activeRoomCode]);
 
+  const mpRoomRef = useRef<MultiplayerRoom | null>(null);
+  mpRoomRef.current = mpRoom;
+
+  useEffect(() => {
+    const staleCode = getSavedWaitingRoomCode();
+    if (staleCode) {
+      saveWaitingRoomCode(null);
+      void leaveWaitingRoom(staleCode, mpSessionUid);
+    }
+  }, [mpSessionUid]);
+
+  useEffect(() => {
+    const isMyWaiting =
+      Boolean(mpRoom) &&
+      mpRoom!.phase === 'WAITING' &&
+      mpRoom!.hostUid === mpSessionUid &&
+      mpRoom!.guestUid === '';
+    saveWaitingRoomCode(isMyWaiting ? mpRoom!.code : null);
+  }, [mpRoom, mpSessionUid]);
+
+  useEffect(() => {
+    if (
+      activeTab !== 'MULTIPLAYER' &&
+      mpRoom &&
+      mpRoom.phase === 'WAITING' &&
+      mpRoom.hostUid === mpSessionUid &&
+      mpRoom.guestUid === ''
+    ) {
+      const codeToClose = mpRoom.code;
+      saveWaitingRoomCode(null);
+      setActiveRoomCode(null);
+      setMpRoom(null);
+      void leaveWaitingRoom(codeToClose, mpSessionUid);
+    }
+  }, [activeTab, mpRoom, mpSessionUid]);
+
   useEffect(() => {
     const onUnload = () => {
+      const curRoom = mpRoomRef.current;
+      if (
+        curRoom &&
+        curRoom.phase === 'WAITING' &&
+        curRoom.hostUid === mpSessionUid &&
+        curRoom.guestUid === ''
+      ) {
+        void leaveWaitingRoom(curRoom.code, mpSessionUid);
+      }
       void removePresence(mpSessionUid);
     };
     window.addEventListener('beforeunload', onUnload);
@@ -1650,11 +1698,23 @@ export default function App() {
         }
       }
     }
+    const curRoom = mpRoomRef.current;
+    if (
+      curRoom &&
+      curRoom.phase === 'WAITING' &&
+      curRoom.hostUid === mpSessionUid &&
+      curRoom.guestUid === ''
+    ) {
+      saveWaitingRoomCode(null);
+      void leaveWaitingRoom(curRoom.code, mpSessionUid);
+    }
+    setActiveRoomCode(null);
+    setMpRoom(null);
     clearMatchTimers();
     setMathMatch(null);
     setShowAllDefeatedScreen(false);
     setActiveAccount(null);
-  }, [liveActiveAccount, clearMatchTimers]);
+  }, [liveActiveAccount, clearMatchTimers, mpSessionUid]);
 
   const requestSheetConfirm = useCallback((req: SheetConfirmRequest) => {
     setConfirmError(null);

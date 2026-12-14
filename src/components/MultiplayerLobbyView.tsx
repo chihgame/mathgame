@@ -25,6 +25,7 @@ import {
 import {
   cleanUpAllTestRooms,
   createMatchRoom,
+  deleteStaleWaitingRoom,
   joinMatchRoom,
   leaveWaitingRoom,
   MULTIPLAYER_PRESETS,
@@ -32,6 +33,9 @@ import {
   subscribeOnlinePresence,
   subscribeWaitingRooms,
   upsertPresence,
+  WAITING_ROOM_MAX_AGE_MS,
+  WAITING_ROOM_PRESENCE_GRACE_MS,
+  WAITING_ROOM_PRESENCE_STALE_MS,
   type MultiplayerPresence,
   type MultiplayerPreset,
   type MultiplayerRoom,
@@ -72,7 +76,9 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   const [isPublicRoom, setIsPublicRoom] = useState<boolean>(true);
   const [joinCode, setJoinCode] = useState<string>('');
   const [onlinePlayers, setOnlinePlayers] = useState<MultiplayerPresence[]>([]);
+  const [presenceLoaded, setPresenceLoaded] = useState<boolean>(false);
   const [waitingRooms, setWaitingRooms] = useState<MultiplayerRoom[]>([]);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
@@ -82,19 +88,64 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
     void upsertPresence(sessionUid, playerName, selectedProtagonistId, status).catch(() => {});
     const timer = window.setInterval(() => {
       void upsertPresence(sessionUid, playerName, selectedProtagonistId, status).catch(() => {});
-    }, 30_000);
+    }, 20_000);
     return () => window.clearInterval(timer);
   }, [sessionUid, playerName, selectedProtagonistId, activeWaitingRoom]);
 
   useEffect(() => {
     void cleanUpAllTestRooms();
-    const unsubPresence = subscribeOnlinePresence(setOnlinePlayers);
+    const unsubPresence = subscribeOnlinePresence((players) => {
+      setOnlinePlayers(players);
+      setPresenceLoaded(true);
+    });
     const unsubRooms = subscribeWaitingRooms(setWaitingRooms);
+    const tickId = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 10_000);
     return () => {
       unsubPresence();
       unsubRooms();
+      window.clearInterval(tickId);
     };
   }, []);
+
+  const visibleWaitingRooms = waitingRooms.filter((room) => {
+    const createdAtMs = room.createdAtMs ?? nowTick;
+    const ageMs = Math.max(0, nowTick - createdAtMs);
+    if (ageMs > WAITING_ROOM_MAX_AGE_MS) return false;
+    if (presenceLoaded && ageMs >= WAITING_ROOM_PRESENCE_GRACE_MS) {
+      const hostPresence = onlinePlayers.find((p) => p.uid === room.hostUid);
+      const hostStillMatching =
+        Boolean(hostPresence) &&
+        hostPresence!.status === 'MATCHING' &&
+        nowTick - hostPresence!.updatedAtMs <= WAITING_ROOM_PRESENCE_STALE_MS;
+      if (!hostStillMatching) return false;
+    }
+    return true;
+  });
+
+  useEffect(() => {
+    if (!presenceLoaded || waitingRooms.length === 0) return;
+    for (const room of waitingRooms) {
+      const createdAtMs = room.createdAtMs ?? nowTick;
+      const ageMs = Math.max(0, nowTick - createdAtMs);
+      const isExpired = ageMs > WAITING_ROOM_MAX_AGE_MS;
+      let isHostGone = false;
+      if (ageMs >= WAITING_ROOM_PRESENCE_GRACE_MS) {
+        const hostPresence = onlinePlayers.find((p) => p.uid === room.hostUid);
+        const hostStillMatching =
+          Boolean(hostPresence) &&
+          hostPresence!.status === 'MATCHING' &&
+          nowTick - hostPresence!.updatedAtMs <= WAITING_ROOM_PRESENCE_STALE_MS;
+        isHostGone = !hostStillMatching;
+      }
+      const isMyActiveWaiting =
+        activeWaitingRoom?.phase === 'WAITING' && activeWaitingRoom.code === room.code;
+      if ((isExpired || isHostGone) && !isMyActiveWaiting) {
+        void deleteStaleWaitingRoom(room.code);
+      }
+    }
+  }, [presenceLoaded, waitingRooms, onlinePlayers, nowTick, activeWaitingRoom]);
 
   const handleQuickMatch = async () => {
     setErrorMsg(null);
@@ -167,6 +218,18 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
     } finally {
       setBusyAction(null);
       onRoomCancelled();
+    }
+  };
+
+  const handleCloseListedRoom = async (roomCode: string) => {
+    setBusyAction(`CLOSE_${roomCode}`);
+    try {
+      await leaveWaitingRoom(roomCode, sessionUid);
+      if (activeWaitingRoom?.code === roomCode) {
+        onRoomCancelled();
+      }
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -530,17 +593,17 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-sm font-black text-white">公開待戰房間列表</h3>
                 <span className="font-mono-num text-xs text-slate-400 tabular-nums">
-                  共 {waitingRooms.length} 間等待中
+                  共 {visibleWaitingRooms.length} 間等待中
                 </span>
               </div>
 
-              {waitingRooms.length === 0 ? (
+              {visibleWaitingRooms.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-700 bg-[#0E1629] p-6 text-center text-xs text-slate-400">
                   目前沒有公開等待中的房間，點擊上方「建立公開對戰房」或「一鍵快速配對」搶先開局！
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {waitingRooms.map((room) => {
+                  {visibleWaitingRooms.map((room) => {
                     const hostRole = resolveProtagonistWithOverrides(
                       PROTAGONIST_ROLES.find((r) => r.id === room.host.protagonistId) ??
                         PROTAGONIST_ROLES[0],
@@ -574,14 +637,27 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={isSelfHost || busyAction !== null || cannotPlayMatch}
-                          onClick={() => handleJoinCode(room.code)}
-                          className="shrink-0 rounded-xl bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {isSelfHost ? '你的房間' : '接受挑戰'}
-                        </button>
+                        {isSelfHost ? (
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => handleCloseListedRoom(room.code)}
+                            title="關閉並移除此待戰房間"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-500/60 bg-rose-950/70 px-3 py-2 text-xs font-black text-rose-200 transition-colors hover:bg-rose-800/80 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            <span>{busyAction === `CLOSE_${room.code}` ? '關閉中' : '關閉'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyAction !== null || cannotPlayMatch}
+                            onClick={() => handleJoinCode(room.code)}
+                            className="shrink-0 rounded-xl bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            接受挑戰
+                          </button>
+                        )}
                       </div>
                     );
                   })}
