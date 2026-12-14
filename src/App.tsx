@@ -1075,7 +1075,7 @@ export default function App() {
       }
     }
 
-    if (mpRoom.phase === 'REVEAL' && isHost) {
+    if (mpRoom.phase === 'REVEAL' && isParticipant) {
       const sig = `${mpRoom.code}_REV_${mpRoom.questionIndex}`;
       if (mpAutoRevealRef.current !== sig) {
         mpAutoRevealRef.current = sig;
@@ -1097,6 +1097,22 @@ export default function App() {
           (outcome === 'LOSS' || outcome === 'WIN') &&
           mpRoom.endReason === 'HEARTS_DEPLETED' &&
           mpRoom.settlement.targetPunishHits > 0;
+
+        if (mpRoom.loserUid === mpSessionUid && punished) {
+          const isUltimate = mpRoom.settlement.isUltimateDefeat;
+          const nextStatus: ProtagonistPunishStatus = isUltimate ? 'ULTIMATE_PUNISHED' : 'PUNISHED';
+          setProtagonistPunishMap((prevMap) => {
+            const nextMap = { ...prevMap, [mySlot.protagonistId]: nextStatus };
+            const isNowAllDefeated = PROTAGONIST_ROLES.every((r) => {
+              const st = nextMap[r.id];
+              return st === 'PUNISHED' || st === 'ULTIMATE_PUNISHED';
+            });
+            if (isNowAllDefeated) {
+              setAllDefeatedCount((c) => c + 1);
+            }
+            return nextMap;
+          });
+        }
         appendHistoryRecord({
           id: `mp_${mpRoom.code}_${Date.now()}`,
           timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
@@ -1126,7 +1142,8 @@ export default function App() {
     if (!mpRoom || mpRoom.phase !== 'QUESTION') return;
     const isHost = mpRoom.hostUid === mpSessionUid;
     const isGuest = mpRoom.guestUid === mpSessionUid;
-    if (!isHost && !isGuest) return;
+    const isParticipant = isHost || isGuest;
+    if (!isParticipant) return;
     const mySlot = isHost ? mpRoom.host : mpRoom.guest;
 
     const myDeadline = mpRoom.questionStartedAtMs + mySlot.questionDurationMs;
@@ -1142,7 +1159,7 @@ export default function App() {
       mpRoom.questionStartedAtMs +
       Math.max(mpRoom.host.questionDurationMs, mpRoom.guest.questionDurationMs) +
       1200;
-    if (nowMs >= maxDeadline && isHost) {
+    if (nowMs >= maxDeadline && isParticipant) {
       const sig = `${mpRoom.code}_Q${mpRoom.questionIndex}_RES`;
       if (mpDeadlineCheckedRef.current !== sig) {
         mpDeadlineCheckedRef.current = sig;
@@ -1856,9 +1873,7 @@ export default function App() {
             }
             void triggerPlayerActiveAbility(mpRoom.code, mpSessionUid);
           }}
-          onAdvanceReveal={
-            isHost ? () => void advanceNextOrFinalizeMatch(mpRoom.code) : undefined
-          }
+          onAdvanceReveal={() => void advanceNextOrFinalizeMatch(mpRoom.code)}
         />
       </div>
     );

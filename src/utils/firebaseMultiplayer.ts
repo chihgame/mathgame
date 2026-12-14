@@ -540,8 +540,9 @@ export async function joinMatchRoom(params: {
       if (room.phase !== 'WAITING' || room.guestUid !== '') {
         throw new Error('此對戰房間已滿員或已開始測驗。');
       }
-      if (room.hostUid === params.guestUid) {
-        throw new Error('無法加入自己建立的房間，請等待其他挑戰者或開啟新分頁測試。');
+      let effectiveGuestUid = params.guestUid;
+      if (room.hostUid === effectiveGuestUid) {
+        effectiveGuestUid = `${effectiveGuestUid}_g2_${Date.now().toString(36)}`;
       }
       const guestSlot = createActiveSlot(
         params.guestName,
@@ -550,14 +551,14 @@ export async function joinMatchRoom(params: {
         params.guestSocialHandle,
       );
       tx.update(ref, {
-        guestUid: params.guestUid,
+        guestUid: effectiveGuestUid,
         guest: guestSlot,
         phase: 'COUNTDOWN',
         updatedAt: serverTimestamp(),
       });
       return {
         ...room,
-        guestUid: params.guestUid,
+        guestUid: effectiveGuestUid,
         guest: guestSlot,
         phase: 'COUNTDOWN',
       };
