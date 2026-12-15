@@ -198,24 +198,50 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
     }
   };
 
+  const isWinnerPunishing = isMultiplayerMode && isMultiplayerWinnerView;
+
   return (
     <div className={`mx-auto max-w-6xl space-y-6 px-4 py-6 ${shaking ? 'animate-comic-shake' : ''}`}>
-      <div className="overflow-hidden rounded-2xl border border-rose-500/35 bg-[#162038] shadow-2xl">
+      <div
+        className={`overflow-hidden rounded-2xl border-2 bg-[#162038] ${
+          isWinnerPunishing
+            ? 'border-emerald-400/90 ring-2 ring-emerald-500/25 shadow-[0_0_40px_rgba(16,185,129,0.22)]'
+            : 'border-fuchsia-400/90 ring-2 ring-pink-500/35 shadow-[0_0_40px_rgba(217,70,239,0.24)]'
+        }`}
+      >
         {/* Top Banner */}
-        <div className="border-b border-rose-500/20 bg-gradient-to-r from-rose-950/90 via-rose-900/70 to-amber-950/80 px-6 py-4">
+        <div
+          className={`border-b px-6 py-4 ${
+            isWinnerPunishing
+              ? 'border-emerald-400/35 bg-gradient-to-r from-emerald-950/95 via-teal-900/75 to-slate-900/90'
+              : 'border-fuchsia-400/35 bg-gradient-to-r from-fuchsia-950/95 via-pink-900/80 to-purple-950/90'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <p className="text-xs font-semibold tracking-wider text-rose-300">
-                {isUltimate ? '終極打屁股懲罰' : '打屁股懲罰'}
+              <p
+                className={`text-xs font-black tracking-wider ${
+                  isWinnerPunishing ? 'text-emerald-300' : 'text-fuchsia-300'
+                }`}
+              >
+                {isWinnerPunishing
+                  ? `對戰勝利 · 執行${isUltimate ? '終極打屁股' : '打屁股'}懲罰`
+                  : `${isMultiplayerMode ? '對戰失敗' : '挑戰失敗'} · ${
+                      isUltimate ? '終極打屁股懲罰' : '打屁股懲罰'
+                    }`}
               </p>
               <h2 className="mt-1 text-2xl font-black text-white sm:text-3xl">
-                {isMultiplayerWinnerView
-                  ? `對決獲勝！由 ${punisherName} 執行${isUltimate ? '終極打屁股' : '打屁股'}懲罰`
+                {isWinnerPunishing
+                  ? `勝利！由 ${punisherName} 親手懲罰「${victimName}」的小屁股`
                   : isUltimate
-                    ? '挑戰失敗！進入「終極打屁股」懲罰'
-                    : `挑戰失敗！正在接受 ${punisherName} 的打屁股懲罰`}
+                    ? `失敗！${victimName}的小屁股要被「終極打屁股」懲罰了！`
+                    : `失敗！${victimName}的小屁股要被 ${punisherName} 懲罰了！`}
               </h2>
-              <p className="mt-1 text-xs text-rose-200/90">
+              <p
+                className={`mt-1 text-xs ${
+                  isWinnerPunishing ? 'text-emerald-100/90' : 'text-fuchsia-100/90'
+                }`}
+              >
                 {settlementDetail?.ultimateReason === 'TRAP_QUESTION'
                   ? `第 ${(settlementDetail.failedQuestionIndex ?? 0) + 1} 題警示考題作答失誤，立即觸發終極打屁股！`
                   : settlementDetail?.isEarlyFailure
@@ -242,13 +268,13 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
         {/* 3-Column Stage */}
         <div className="grid gap-6 p-6 lg:grid-cols-12 lg:items-start">
           {/* Left: Victim Closeup */}
-          <div className="flex flex-col items-center rounded-xl border border-rose-500/35 bg-[#0E1629] p-4 lg:col-span-4">
+          <div className="flex flex-col items-center rounded-xl border border-fuchsia-400/45 bg-[#0E1629] p-4 lg:col-span-4">
             <div className="mb-2 flex w-full items-center justify-between text-xs">
-              <span className="font-bold text-rose-400">主角受罰特寫</span>
+              <span className="font-bold text-fuchsia-300">主角受罰特寫</span>
               <span className="font-bold text-white">{victimName}</span>
             </div>
 
-            <div className="relative w-full max-w-[270px] overflow-hidden rounded-xl ring-2 ring-rose-500/80 shadow-xl">
+            <div className="relative w-full max-w-[270px] overflow-hidden rounded-xl ring-2 ring-fuchsia-400/80 shadow-xl">
               <img
                 src={victimAvatar}
                 alt={`${victimName}受罰特寫`}
@@ -258,19 +284,19 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
                 }`}
               />
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-3 text-left">
-                <div className="text-xs font-semibold text-rose-300">
-                  {isUltimate ? '終極打屁股' : '打屁股'}
+                <div className="text-xs font-semibold text-fuchsia-300">
+                  {isUltimate ? '失敗 · 終極打屁股' : '失敗 · 打屁股'}
                 </div>
                 <div className="text-base font-black text-white">{victimName}</div>
               </div>
             </div>
 
-            <div className="mt-3 w-full rounded-xl border border-rose-400/50 bg-rose-950/55 px-3.5 py-3 text-left shadow-inner">
-              <div className="mb-1 flex items-center justify-between text-[11px] font-black text-rose-300">
+            <div className="mt-3 w-full rounded-xl border border-fuchsia-400/50 bg-fuchsia-950/50 px-3.5 py-3 text-left shadow-inner">
+              <div className="mb-1 flex items-center justify-between text-[11px] font-black text-fuchsia-300">
                 <span>{victimName} 的受罰感言</span>
                 <span>挑戰失敗</span>
               </div>
-              <p className="text-sm font-bold leading-relaxed text-rose-100">
+              <p className="text-sm font-bold leading-relaxed text-fuchsia-100">
                 {victimSpeechLine || '「嗚⋯⋯剛剛算錯題目挑戰失敗了⋯⋯好丟臉啊⋯⋯」'}
               </p>
             </div>
@@ -531,21 +557,31 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
               </div>
             )}
 
-            <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-4 text-sm text-rose-200">
-              <p className="font-bold text-rose-100">
+            <div
+              className={`rounded-xl border p-4 text-sm ${
+                isWinnerPunishing
+                  ? 'border-emerald-400/40 bg-emerald-950/35 text-emerald-100'
+                  : 'border-fuchsia-400/40 bg-fuchsia-950/35 text-fuchsia-100'
+              }`}
+            >
+              <p className={`font-bold ${isWinnerPunishing ? 'text-emerald-200' : 'text-fuchsia-100'}`}>
                 {completed
                   ? allProtagonistsDefeated
                     ? '所有主角皆已挑戰失敗！'
-                    : `${victimName} 已受罰完畢！`
+                    : `${victimName} 的小屁股已受罰完畢！`
                   : isMultiplayerMode
                     ? isAutoTakeoverActive
                       ? '操作時間已到，系統自動接手打完剩餘掌數⋯⋯'
                       : isMultiplayerWinnerView
                         ? `輪到你親手執行打屁股懲罰（剩 ${multiplayerRemainSec ?? 0} 秒）`
-                        : `等待勝方「${punisherName}」親手執行懲罰⋯⋯（剩 ${multiplayerRemainSec ?? 0} 秒）`
-                    : `${punisherName} 正在執行打屁股懲罰，請稍候⋯⋯`}
+                        : `等待勝方「${punisherName}」親手懲罰你的小屁股⋯⋯（剩 ${multiplayerRemainSec ?? 0} 秒）`
+                    : `${punisherName} 正在懲罰 ${victimName} 的小屁股，請稍候⋯⋯`}
               </p>
-              <p className="mt-1 text-xs text-rose-200/80">
+              <p
+                className={`mt-1 text-xs ${
+                  isWinnerPunishing ? 'text-emerald-200/85' : 'text-fuchsia-200/85'
+                }`}
+              >
                 {completed
                   ? backButtonLabel
                     ? '點擊下方按鈕進入最終戰果結算。'

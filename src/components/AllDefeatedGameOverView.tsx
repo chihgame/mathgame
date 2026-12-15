@@ -24,6 +24,7 @@ export interface DefeatingTeacherOption {
 }
 
 interface AllDefeatedGameOverViewProps {
+  playerName?: string;
   protagonists: ResolvedProtagonistItem[];
   punishMap: Record<string, ProtagonistPunishStatus>;
   teachers: DefeatingTeacherOption[];
@@ -61,6 +62,7 @@ const EXTRA_SPANK_REACTIONS = [
 ];
 
 export const AllDefeatedGameOverView: React.FC<AllDefeatedGameOverViewProps> = ({
+  playerName,
   protagonists,
   punishMap,
   teachers,
@@ -243,30 +245,30 @@ export const AllDefeatedGameOverView: React.FC<AllDefeatedGameOverViewProps> = (
 
   return (
     <div className={`mx-auto max-w-6xl px-4 py-8 ${shaking ? 'animate-comic-shake' : ''}`}>
-      <div className="overflow-hidden rounded-2xl border border-rose-500/45 bg-[#162038] shadow-2xl">
+      <div className="overflow-hidden rounded-2xl border-2 border-fuchsia-400/90 bg-[#162038] ring-2 ring-pink-500/35 shadow-[0_0_40px_rgba(217,70,239,0.24)]">
         {/* Header with Peach emblem */}
-        <div className="border-b border-rose-500/25 bg-gradient-to-r from-rose-950/95 via-rose-900/80 to-slate-900 px-6 py-6 text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/20 text-3xl">
+        <div className="border-b border-fuchsia-400/35 bg-gradient-to-r from-fuchsia-950/95 via-pink-900/80 to-purple-950/90 px-6 py-6 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-fuchsia-500/25 text-3xl ring-2 ring-fuchsia-400/50">
             <span role="img" aria-label="全員失敗水蜜桃">
               🍑
             </span>
           </div>
-          <p className="mt-3 text-xs font-bold tracking-wider text-rose-300">
-            全員戰敗結算 · 最後關主嘲笑與排隊一個一個打屁股實況
+          <p className="mt-3 text-xs font-black tracking-wider text-fuchsia-300">
+            全員挑戰失敗 · 最後關主嘲笑與排隊一個一個打屁股實況
           </p>
           <h2
             className="mt-1 text-3xl font-black text-white"
             style={{ textWrap: 'balance' }}
           >
-            遊戲結束：全體主角排隊受罰中
+            失敗！{playerName ? `${playerName} 的小屁股全員排隊受罰中` : '全體主角排隊受罰中'}
           </h2>
-          <p className="mt-2 text-sm text-rose-100/90">
+          <p className="mt-2 text-sm text-fuchsia-100/90">
             {protagonists.length} 位主角都已經挑戰失敗，全部排成一列依序被打屁股。本次最高到達第{' '}
             <span className="font-mono-num font-black text-amber-300 tabular-nums">
               {highestUnlockedStage}
             </span>{' '}
             關 · 累計全員失敗{' '}
-            <span className="font-mono-num font-black text-rose-300 tabular-nums">
+            <span className="font-mono-num font-black text-fuchsia-300 tabular-nums">
               {allDefeatedCount}
             </span>{' '}
             次。

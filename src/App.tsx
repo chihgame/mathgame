@@ -1144,7 +1144,15 @@ export default function App() {
     const oppSlot = isHost ? mpRoom.guest : mpRoom.host;
 
     if (mpPrevPhaseRef.current !== mpRoom.phase) {
-      if (mpRoom.phase === 'PUNISHMENT') {
+      if (mpRoom.phase === 'COUNTDOWN') {
+        soundFX.playBattleStart();
+      } else if (mpRoom.phase === 'QUESTION' && mpRoom.questionIndex === 0) {
+        if (mpPrevPhaseRef.current === 'COUNTDOWN') {
+          soundFX.playRoundGo();
+        } else {
+          soundFX.playBattleStart();
+        }
+      } else if (mpRoom.phase === 'PUNISHMENT') {
         soundFX.playBankruptAlarm();
       } else if (mpRoom.phase === 'REVEAL') {
         const myRight = mySlot.answeredIndex === mpRoom.revealCorrectIndex;
@@ -1441,8 +1449,10 @@ export default function App() {
         newlyUnlockedNextStage: false,
       };
       setMathMatch(initialState);
+      soundFX.playBattleStart();
 
       const startTimer = setTimeout(() => {
+        soundFX.playRoundGo();
         setMathMatch((prev) =>
           prev
             ? {
@@ -1555,8 +1565,12 @@ export default function App() {
   }, []);
 
   const handleToggleMute = () => {
-    soundFX.muted = !muted;
-    setMuted(!muted);
+    const nextMuted = !muted;
+    soundFX.muted = nextMuted;
+    setMuted(nextMuted);
+    if (!nextMuted) {
+      soundFX.prime();
+    }
   };
 
   const handleSelectProtagonist = (roleId: string) => {
@@ -2485,6 +2499,7 @@ export default function App() {
       <main className="pb-12">
         {activeTab === 'BOSS' && showAllDefeatedScreen && allProtagonistsDefeated ? (
           <AllDefeatedGameOverView
+            playerName={playerName}
             protagonists={resolvedProtagonists}
             punishMap={protagonistPunishMap}
             teachers={GALLERY_BOSS_PROFILES.map((b): DefeatingTeacherOption => {
@@ -2940,6 +2955,7 @@ export default function App() {
             assetOverrides={assetOverrides}
             activeWaitingRoom={mpRoom && mpRoom.phase === 'WAITING' ? mpRoom : null}
             onRoomJoined={(room) => {
+              soundFX.prime();
               mpRecordedRoomRef.current = null;
               mpRecordedPunishSyncRef.current = null;
               mpQuestionAnchorRef.current = null;

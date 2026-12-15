@@ -78,8 +78,8 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
           ? '十題全數答對 · 雙方平手！'
           : '10 題作答結束 · 雙方平手！'
         : mp.outcome === 'WIN'
-          ? '1v1 連線對決勝利！'
-          : '1v1 連線對決落敗';
+          ? '勝利！1v1 連線對決獲勝！'
+          : '失敗！1v1 連線對決落敗';
 
     const subtitleText =
       mp.outcome === 'TIE'
@@ -87,64 +87,93 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
         : mp.endReason === 'FORFEIT'
           ? mp.outcome === 'WIN'
             ? '對手提前撤退，由你獲勝！'
-            : '你提前撤退結束了本場對決。'
+            : `${mp.myName}的小屁股因提前撤退被懲罰了。`
           : mp.endReason === 'HEARTS_DEPLETED'
             ? mp.outcome === 'WIN'
               ? '對手的愛心率先歸零，懲罰執行完成！'
-              : '你的愛心率先歸零，已完成懲罰結算。'
+              : `${mp.myName}的愛心率先歸零，小屁股已被懲罰完畢！`
             : mp.outcome === 'WIN'
               ? '雙方皆完成 10 題且保有愛心，你的答對題數領先獲勝！'
-              : '雙方皆完成 10 題且保有愛心，對手答對題數略高一籌。';
+              : `${mp.myName}答對題數落後對手，小屁股已經被好好懲罰一番！`;
 
-    const borderCls =
+    const frameCls =
       mp.outcome === 'WIN'
-        ? 'border-emerald-500/45'
+        ? 'border-2 border-emerald-400/90 bg-gradient-to-b from-emerald-950/45 via-[#162038] to-[#162038] ring-2 ring-emerald-500/25 shadow-[0_0_40px_rgba(16,185,129,0.22)]'
         : mp.outcome === 'TIE'
-          ? 'border-amber-400/45'
-          : 'border-rose-500/45';
+          ? 'border-2 border-amber-400/75 bg-gradient-to-b from-amber-950/30 via-[#162038] to-[#162038] shadow-2xl'
+          : 'border-2 border-fuchsia-400/90 bg-gradient-to-b from-fuchsia-950/45 via-[#162038] to-[#162038] ring-2 ring-pink-500/35 shadow-[0_0_40px_rgba(217,70,239,0.24)]';
+
+    const statusStripCls =
+      mp.outcome === 'WIN'
+        ? 'border-b border-emerald-400/35 bg-emerald-500/20 text-emerald-200'
+        : mp.outcome === 'TIE'
+          ? 'border-b border-amber-400/30 bg-amber-500/15 text-amber-200'
+          : 'border-b border-fuchsia-400/35 bg-gradient-to-r from-fuchsia-600/30 via-pink-600/25 to-purple-600/30 text-fuchsia-100';
+
+    const statusStripText =
+      mp.outcome === 'WIN'
+        ? `挑戰勝利 · ${mp.myName} 成功拿下對決勝利`
+        : mp.outcome === 'TIE'
+          ? '對決平手 · 雙方均免受懲罰'
+          : `挑戰失敗 · ${mp.myName}的小屁股已被懲罰！`;
 
     return (
       <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
         <div
-          className={`overflow-hidden rounded-2xl border ${borderCls} bg-[#162038] p-6 text-center shadow-2xl sm:p-8`}
+          className={`overflow-hidden rounded-2xl ${frameCls} text-center`}
         >
-          <div
-            className={`mx-auto flex h-16 w-16 items-center justify-center rounded-2xl ${
-              mp.outcome === 'WIN'
-                ? 'bg-emerald-400/15 text-emerald-400'
-                : mp.outcome === 'TIE'
-                  ? 'bg-amber-400/15 text-amber-300'
-                  : 'bg-rose-500/15 text-rose-300'
-            }`}
-          >
-            {mp.outcome === 'WIN' ? (
-              <Trophy className="h-8 w-8" />
-            ) : mp.outcome === 'TIE' ? (
-              <Scale className="h-8 w-8" />
-            ) : (
-              <span className="text-3xl leading-none" role="img" aria-label="落敗水蜜桃">
-                🍑
-              </span>
-            )}
+          <div className={`px-6 py-2.5 text-sm font-black tracking-wide ${statusStripCls}`}>
+            {statusStripText}
           </div>
 
-          <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300">
-            <Swords className="h-3.5 w-3.5" />
-            <span>
-              1v1 真人連線 · 房號 #{mp.roomCode} · 共 {mp.totalQuestions} 題
-            </span>
-          </p>
-          <h2 className="mt-1 text-3xl font-black text-white">{titleText}</h2>
-          <p className="mt-2 text-sm text-slate-300">{subtitleText}</p>
+          <div className="p-6 sm:p-8">
+            <div
+              className={`mx-auto flex h-16 w-16 items-center justify-center rounded-2xl ${
+                mp.outcome === 'WIN'
+                  ? 'bg-emerald-400/20 text-emerald-300 ring-2 ring-emerald-400/50'
+                  : mp.outcome === 'TIE'
+                    ? 'bg-amber-400/15 text-amber-300 ring-2 ring-amber-400/40'
+                    : 'bg-fuchsia-500/20 text-fuchsia-200 ring-2 ring-fuchsia-400/60'
+              }`}
+            >
+              {mp.outcome === 'WIN' ? (
+                <Trophy className="h-8 w-8" />
+              ) : mp.outcome === 'TIE' ? (
+                <Scale className="h-8 w-8" />
+              ) : (
+                <span className="text-3xl leading-none" role="img" aria-label="落敗水蜜桃">
+                  🍑
+                </span>
+              )}
+            </div>
+
+            <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+              <Swords className="h-3.5 w-3.5" />
+              <span>
+                1v1 真人連線 · 房號 #{mp.roomCode} · 共 {mp.totalQuestions} 題
+              </span>
+            </p>
+            <h2
+              className={`mt-1 text-3xl font-black ${
+                mp.outcome === 'WIN'
+                  ? 'text-emerald-300'
+                  : mp.outcome === 'TIE'
+                    ? 'text-amber-200'
+                    : 'text-fuchsia-200'
+              }`}
+            >
+              {titleText}
+            </h2>
+            <p className="mt-2 text-sm text-slate-200">{subtitleText}</p>
 
           <div className="mt-6 grid grid-cols-2 gap-4">
             <div
-              className={`rounded-xl border p-4 ${
+              className={`rounded-xl border-2 p-4 ${
                 mp.outcome === 'WIN'
-                  ? 'border-emerald-400/60 bg-emerald-500/10'
+                  ? 'border-emerald-400/75 bg-emerald-500/10'
                   : mp.outcome === 'TIE'
                     ? 'border-amber-400/50 bg-amber-400/10'
-                    : 'border-rose-500/50 bg-rose-950/25'
+                    : 'border-fuchsia-400/75 bg-fuchsia-950/35'
               }`}
             >
               <img
@@ -193,6 +222,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             <Home className="h-4 w-4" />
             <span>返回連線對戰大廳</span>
           </button>
+          </div>
         </div>
 
         <WrongQuestionsReviewPanel
@@ -208,31 +238,36 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
-      <div className="overflow-hidden rounded-2xl border border-emerald-500/40 bg-[#162038] p-6 text-center shadow-2xl sm:p-8">
-        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-400/15 text-emerald-400">
-          <Trophy className="h-8 w-8" />
+      <div className="overflow-hidden rounded-2xl border-2 border-emerald-400/90 bg-gradient-to-b from-emerald-950/45 via-[#162038] to-[#162038] text-center shadow-[0_0_40px_rgba(16,185,129,0.22)] ring-2 ring-emerald-500/25">
+        <div className="border-b border-emerald-400/35 bg-emerald-500/20 px-6 py-2.5 text-sm font-black tracking-wide text-emerald-200">
+          挑戰勝利 · {protagonistName} 成功過關！
         </div>
 
-        <p className="mt-4 text-xs font-semibold text-emerald-300">
-          第 {boss.stageNumber} 關 · {boss.city} · {totalQuestions} 題全數作答完成
-        </p>
-
-        <h2 className="mt-1 text-3xl font-black text-white">
-          {boss.stageNumber === GAME_CONFIG.STAGE_COUNT
-            ? `全 ${GAME_CONFIG.STAGE_COUNT} 關數學殿堂與鏡像終極試煉制霸！`
-            : `第 ${boss.stageNumber} 關通關成功！`}
-        </h2>
-
-        {newlyUnlockedNextStage && nextBoss && (
-          <div className="mt-4 rounded-xl border border-amber-400/45 bg-amber-400/10 px-4 py-2.5 text-sm font-bold text-amber-200">
-            已成功解鎖第 {nextBoss.stageNumber} 關「{nextBoss.name}」（每題限時{' '}
-            {Math.round(nextBoss.questionTimeMs / 1000)} 秒
-            {nextBoss.stageMechanicLabel ? ` · ${nextBoss.stageMechanicLabel}` : ''}）！
+        <div className="p-6 sm:p-8">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-400/20 text-emerald-300 ring-2 ring-emerald-400/50">
+            <Trophy className="h-8 w-8" />
           </div>
-        )}
 
-        <div className="mt-6 grid grid-cols-2 gap-4">
-          <div className="rounded-xl border border-emerald-400/60 bg-emerald-500/10 p-4">
+          <p className="mt-4 text-xs font-semibold text-emerald-300">
+            第 {boss.stageNumber} 關 · {boss.city} · {totalQuestions} 題全數作答完成
+          </p>
+
+          <h2 className="mt-1 text-3xl font-black text-emerald-300">
+            {boss.stageNumber === GAME_CONFIG.STAGE_COUNT
+              ? `勝利！全 ${GAME_CONFIG.STAGE_COUNT} 關數學殿堂與鏡像終極試煉制霸！`
+              : `勝利！第 ${boss.stageNumber} 關通關成功！`}
+          </h2>
+
+          {newlyUnlockedNextStage && nextBoss && (
+            <div className="mt-4 rounded-xl border border-amber-400/45 bg-amber-400/10 px-4 py-2.5 text-sm font-bold text-amber-200">
+              已成功解鎖第 {nextBoss.stageNumber} 關「{nextBoss.name}」（每題限時{' '}
+              {Math.round(nextBoss.questionTimeMs / 1000)} 秒
+              {nextBoss.stageMechanicLabel ? ` · ${nextBoss.stageMechanicLabel}` : ''}）！
+            </div>
+          )}
+
+          <div className="mt-6 grid grid-cols-2 gap-4">
+            <div className="rounded-xl border-2 border-emerald-400/75 bg-emerald-500/10 p-4">
             <img
               src={protagonistAvatar}
               alt={protagonistName}
@@ -300,6 +335,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
               <span>返回大廳</span>
             </button>
           )}
+          </div>
         </div>
       </div>
 

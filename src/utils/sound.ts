@@ -2,7 +2,36 @@ class SoundFX {
   private ctx: AudioContext | null = null;
   private lastCorrectAt = 0;
   private lastWrongAt = 0;
+  private lastBattleStartAt = 0;
+  private lastRoundGoAt = 0;
+  private gestureBound = false;
   public muted = false;
+
+  constructor() {
+    this.bindGestureUnlock();
+  }
+
+  private bindGestureUnlock() {
+    if (this.gestureBound || typeof window === 'undefined') return;
+    this.gestureBound = true;
+    const unlock = () => {
+      if (this.muted) return;
+      const ctx = this.getContext();
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+  }
+
+  public prime() {
+    if (this.muted) return;
+    const ctx = this.getContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+  }
 
   private getContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
@@ -28,6 +57,90 @@ class SoundFX {
       return;
     }
     fn(ctx);
+  }
+
+  // Distinct, energetic quiz-show battle-start fanfare
+  public playBattleStart() {
+    const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (perfNow - this.lastBattleStartAt < 700) return;
+    this.lastBattleStartAt = perfNow;
+
+    this.withReadyContext((ctx) => {
+      const now = ctx.currentTime;
+
+      // Subtle low punch at 0.00s and 0.26s to make the start unmistakably audible
+      for (const punchDelay of [0, 0.26]) {
+        const punchAt = now + punchDelay;
+        const thump = ctx.createOscillator();
+        const thumpGain = ctx.createGain();
+        thump.type = 'sine';
+        thump.frequency.setValueAtTime(160, punchAt);
+        thump.frequency.exponentialRampToValueAtTime(58, punchAt + 0.14);
+        thumpGain.gain.setValueAtTime(0.001, punchAt);
+        thumpGain.gain.linearRampToValueAtTime(0.32, punchAt + 0.008);
+        thumpGain.gain.exponentialRampToValueAtTime(0.001, punchAt + 0.15);
+        thump.connect(thumpGain);
+        thumpGain.connect(ctx.destination);
+        thump.start(punchAt);
+        thump.stop(punchAt + 0.16);
+      }
+
+      // Bright ascending fanfare: C5 -> E5 -> G5 -> C6 + triumphant high chord
+      const fanfareNotes = [
+        { freq: 523.25, delay: 0.0, duration: 0.15, gain: 0.22, type: 'triangle' as const },
+        { freq: 659.25, delay: 0.085, duration: 0.15, gain: 0.23, type: 'triangle' as const },
+        { freq: 783.99, delay: 0.17, duration: 0.16, gain: 0.24, type: 'triangle' as const },
+        { freq: 1046.5, delay: 0.26, duration: 0.56, gain: 0.26, type: 'triangle' as const },
+        { freq: 783.99, delay: 0.26, duration: 0.52, gain: 0.14, type: 'sine' as const },
+        { freq: 1318.51, delay: 0.26, duration: 0.52, gain: 0.12, type: 'sine' as const },
+      ];
+
+      for (const n of fanfareNotes) {
+        const startAt = now + n.delay;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = n.type;
+        osc.frequency.setValueAtTime(n.freq, startAt);
+
+        g.gain.setValueAtTime(0.001, startAt);
+        g.gain.linearRampToValueAtTime(n.gain, startAt + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.001, startAt + n.duration);
+
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(startAt);
+        osc.stop(startAt + n.duration + 0.02);
+      }
+    });
+  }
+
+  // Crisp bell chime when Question 1 timer officially starts rolling
+  public playRoundGo() {
+    const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (perfNow - this.lastRoundGoAt < 500) return;
+    this.lastRoundGoAt = perfNow;
+
+    this.withReadyContext((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [
+        { freq: 880, delay: 0, duration: 0.14, peak: 0.16 },
+        { freq: 1318.51, delay: 0.07, duration: 0.3, peak: 0.2 },
+      ];
+      for (const n of notes) {
+        const startAt = now + n.delay;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.freq, startAt);
+        g.gain.setValueAtTime(0.001, startAt);
+        g.gain.linearRampToValueAtTime(n.peak, startAt + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.001, startAt + n.duration);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(startAt);
+        osc.stop(startAt + n.duration + 0.02);
+      }
+    });
   }
 
   public playTick(urgent = false) {

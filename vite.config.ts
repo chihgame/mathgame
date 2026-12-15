@@ -40,6 +40,36 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'resolve-social-share-og-url',
+        transformIndexHtml(html: string): string {
+          const siteRaw = (process.env.VITE_SITE_URL || process.env.APP_URL || '').trim();
+          if (!siteRaw) return html;
+          let origin = '';
+          try {
+            origin = new URL(siteRaw).origin;
+          } catch {
+            origin = siteRaw.replace(/\/+$/, '');
+          }
+          if (!origin) return html;
+          const thumbPath = `${base}src/assets/images/app_share_thumbnail_1797316887424.jpg`;
+          const absoluteThumbUrl = `${origin}${thumbPath}`;
+          const absolutePageUrl = `${origin}${base}`;
+          let updated = html
+            .replace(/%BASE_URL%src\/assets\/images\/app_share_thumbnail_1797316887424\.jpg/g, absoluteThumbUrl)
+            .replace(
+              new RegExp(`${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}src/assets/images/app_share_thumbnail_1797316887424\\.jpg`, 'g'),
+              absoluteThumbUrl,
+            );
+          if (!updated.includes('property="og:url"')) {
+            updated = updated.replace(
+              '<meta property="og:type" content="website" />',
+              `<meta property="og:type" content="website" />\n    <meta property="og:url" content="${absolutePageUrl}" />`,
+            );
+          }
+          return updated;
+        },
+      },
     ],
     resolve: {
       alias: {
