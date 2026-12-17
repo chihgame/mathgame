@@ -108,6 +108,75 @@
         "revealCorrectIndex", "winnerUid", "loserUid", "endReason",
         "settlement", "punishHits", "punishLog", "createdAt", "updatedAt"
       ]
+    },
+    "MultiplayerPoke": {
+      "title": "MultiplayerPoke",
+      "description": "Ephemeral 1v1 battle poke/invitation between online players (zero PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "fromProtagonistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "toUid": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "toName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "roomCode": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "ACCEPTED", "DISMISSED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "fromUid",
+        "fromName",
+        "fromProtagonistId",
+        "toUid",
+        "toName",
+        "roomCode",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -122,6 +191,10 @@
     "/mp_rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/MultiplayerRoom" },
       "description": "Real-time 1v1 multiplayer math battle rooms with strict state-machine update rules."
+    },
+    "/mp_pokes/{pokeId}": {
+      "schema": { "$ref": "#/entities/MultiplayerPoke" },
+      "description": "Real-time online player poke battle invitations."
     }
   }
 }

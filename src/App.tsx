@@ -69,6 +69,7 @@ import { RulesAndHostingGuide } from './components/RulesAndHostingGuide';
 import { PunishmentGallery } from './components/PunishmentGallery';
 import { PunishmentSummaryTable } from './components/PunishmentSummaryTable';
 import { MultiplayerLobbyView } from './components/MultiplayerLobbyView';
+import { PokeDockAndToast } from './components/PokeDockAndToast';
 import { StartAuthScreen } from './components/StartAuthScreen';
 import { AdminPortalModal } from './components/AdminPortalModal';
 import { SheetConfirmModal, type SheetConfirmRequest } from './components/SheetConfirmModal';
@@ -78,15 +79,22 @@ import {
   deliverMultiplayerPunishStrike,
   getMultiplayerSessionUid,
   getSavedWaitingRoomCode,
+  joinMatchRoom,
   leaveWaitingRoom,
   removePresence,
   resolveRoundIfDeadlinePassed,
+  respondToPokeInvite,
   saveWaitingRoomCode,
+  sendPokeInvite,
   startFirstQuestion,
   submitMatchAnswer,
+  subscribeIncomingPokes,
+  subscribeOnlinePresence,
   subscribeRoom,
   triggerPlayerActiveAbility,
   upsertPresence,
+  type MultiplayerPoke,
+  type MultiplayerPresence,
   type MultiplayerRoom,
 } from './utils/firebaseMultiplayer';
 import {
@@ -634,6 +642,14 @@ export default function App() {
   const mpLastResolveAttemptRef = useRef<number>(0);
   const mpPrevPhaseRef = useRef<string | null>(null);
 
+  // Global online presence & poke invitations
+  const [globalOnlinePlayers, setGlobalOnlinePlayers] = useState<MultiplayerPresence[]>([]);
+  const [globalPresenceLoaded, setGlobalPresenceLoaded] = useState<boolean>(false);
+  const [incomingPokes, setIncomingPokes] = useState<MultiplayerPoke[]>([]);
+  const [pokedCooldownMap, setPokedCooldownMap] = useState<Record<string, number>>({});
+  const [pokeNowMs, setPokeNowMs] = useState<number>(() => Date.now());
+  const seenPokeSigRef = useRef<Set<string>>(new Set());
+
   const mpQuestionAnchorSig =
     mpRoom && mpRoom.phase === 'QUESTION'
       ? `${mpRoom.code}_Q${mpRoom.questionIndex}_${mpRoom.questionStartedAtMs}`
@@ -754,12 +770,75 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', onUnload);
   }, [mpSessionUid]);
 
+  const isActivelyPlaying =
+    Boolean(mathMatch && mathMatch.phase !== 'SUMMARY') ||
+    (Boolean(mpRoom) && mpRoom!.phase !== 'WAITING' && mpRoom!.phase !== 'SUMMARY');
+
+  const isActivelyPlayingRef = useRef<boolean>(false);
+  isActivelyPlayingRef.current = isActivelyPlaying;
+
+  const isLoggedIn = Boolean(activeAccount);
+  const globalPresenceStatus =
+    mpRoom && mpRoom.phase === 'WAITING'
+      ? 'MATCHING'
+      : isActivelyPlaying
+        ? 'IN_MATCH'
+        : 'LOBBY';
+
+  // Global presence heartbeat & online player list subscription (available across home & multiplayer lobbies)
   useEffect(() => {
-    if (!mpRoom || mpRoom.phase === 'WAITING' || mpRoom.phase === 'SUMMARY') return;
-    void upsertPresence(mpSessionUid, playerName, selectedProtagonistId, 'IN_MATCH').catch(
-      () => {},
-    );
-  }, [mpRoom?.phase, mpSessionUid, playerName, selectedProtagonistId]);
+    if (!isLoggedIn) {
+      setGlobalOnlinePlayers([]);
+      setGlobalPresenceLoaded(false);
+      return;
+    }
+    void upsertPresence(
+      mpSessionUid,
+      playerName,
+      selectedProtagonistId,
+      globalPresenceStatus,
+    ).catch(() => {});
+    const heartbeat = window.setInterval(() => {
+      void upsertPresence(
+        mpSessionUid,
+        playerName,
+        selectedProtagonistId,
+        globalPresenceStatus,
+      ).catch(() => {});
+    }, 20_000);
+    return () => window.clearInterval(heartbeat);
+  }, [isLoggedIn, mpSessionUid, playerName, selectedProtagonistId, globalPresenceStatus]);
+
+  useEffect(() => {
+    if (!isLoggedIn) {
+      setIncomingPokes([]);
+      return;
+    }
+    const unsubPresence = subscribeOnlinePresence((players) => {
+      setGlobalOnlinePlayers(players);
+      setGlobalPresenceLoaded(true);
+    });
+    const unsubPokes = subscribeIncomingPokes(mpSessionUid, (pokes) => {
+      setIncomingPokes(pokes);
+      for (const p of pokes) {
+        const sig = `${p.id}_${p.updatedAtMs}`;
+        if (!seenPokeSigRef.current.has(sig)) {
+          seenPokeSigRef.current.add(sig);
+          if (!isActivelyPlayingRef.current) {
+            soundFX.playLockIn();
+          }
+        }
+      }
+    });
+    const tickId = window.setInterval(() => {
+      setPokeNowMs(Date.now());
+    }, 1000);
+    return () => {
+      unsubPresence();
+      unsubPokes();
+      window.clearInterval(tickId);
+    };
+  }, [isLoggedIn, mpSessionUid]);
 
   useEffect(() => {
     setMpEliminatedIndices([]);
@@ -1762,6 +1841,7 @@ export default function App() {
     clearMatchTimers();
     setMathMatch(null);
     setShowAllDefeatedScreen(false);
+    void removePresence(mpSessionUid);
     setActiveAccount(null);
   }, [liveActiveAccount, clearMatchTimers, mpSessionUid]);
 
@@ -1793,6 +1873,83 @@ export default function App() {
       />
     );
   }
+
+  const handlePokeOnlinePlayer = (target: MultiplayerPresence) => {
+    if (!target.uid || target.uid === mpSessionUid) return;
+    const now = Date.now();
+    setPokeNowMs(now);
+    setPokedCooldownMap((prev) => ({
+      ...prev,
+      [target.uid]: now + 8000,
+    }));
+    const waitingCode = mpRoom && mpRoom.phase === 'WAITING' ? mpRoom.code : '';
+    void sendPokeInvite({
+      fromUid: mpSessionUid,
+      fromName: playerName,
+      fromProtagonistId: selectedProtagonistId,
+      toUid: target.uid,
+      toName: target.displayName,
+      roomCode: waitingCode,
+    }).catch(() => {});
+  };
+
+  const handleAcceptPokeInvite = (poke: MultiplayerPoke) => {
+    setIncomingPokes((prev) => prev.filter((item) => item.id !== poke.id));
+    void respondToPokeInvite(poke.id, 'ACCEPTED').catch(() => {});
+
+    const curProtagDefeated =
+      allProtagonistsDefeated || (protagonistPunishMap[selectedProtagonistId] ?? 'NORMAL') !== 'NORMAL';
+
+    if (poke.roomCode && !curProtagDefeated) {
+      void joinMatchRoom({
+        roomCode: poke.roomCode,
+        guestUid: mpSessionUid,
+        guestName: playerName,
+        guestSocialHandle: liveActiveAccount?.instagram ?? '',
+        guestProtagonistId: selectedProtagonistId,
+      })
+        .then((joinedRoom) => {
+          soundFX.prime();
+          mpRecordedRoomRef.current = null;
+          mpRecordedPunishSyncRef.current = null;
+          mpQuestionAnchorRef.current = null;
+          mpWrongReviewsRef.current = [];
+          setMpWrongReviews([]);
+          setMpPendingAnswer(null);
+          setMpActionError(null);
+          mpRecordedWrongKeysRef.current.clear();
+          setMpRoom(joinedRoom);
+          setActiveRoomCode(joinedRoom.code);
+          setActiveTab('MULTIPLAYER');
+        })
+        .catch(() => {
+          setActiveTab('MULTIPLAYER');
+        });
+      return;
+    }
+
+    setActiveTab('MULTIPLAYER');
+  };
+
+  const handleDismissPokeInvite = (poke: MultiplayerPoke) => {
+    setIncomingPokes((prev) => prev.filter((item) => item.id !== poke.id));
+    void respondToPokeInvite(poke.id, 'DISMISSED').catch(() => {});
+  };
+
+  const pokeOverlayNode = (
+    <PokeDockAndToast
+      sessionUid={mpSessionUid}
+      onlinePlayers={globalOnlinePlayers}
+      incomingPokes={incomingPokes}
+      pokedCooldownMap={pokedCooldownMap}
+      nowMs={pokeNowMs}
+      isActivelyPlaying={isActivelyPlaying}
+      assetOverrides={assetOverrides}
+      onPokePlayer={handlePokeOnlinePlayer}
+      onAcceptPoke={handleAcceptPokeInvite}
+      onDismissPoke={handleDismissPokeInvite}
+    />
+  );
 
   // =========================================================
   // ACTIVE MULTIPLAYER MATCH VIEWS
@@ -1917,6 +2074,7 @@ export default function App() {
               void completeMultiplayerPunishment(mpRoom.code);
             }}
           />
+          {pokeOverlayNode}
         </div>
       );
     }
@@ -1960,6 +2118,7 @@ export default function App() {
               },
             }}
           />
+          {pokeOverlayNode}
         </div>
       );
     }
@@ -2142,6 +2301,7 @@ export default function App() {
             })
           }
         />
+        {pokeOverlayNode}
       </div>
     );
   }
@@ -2198,6 +2358,7 @@ export default function App() {
               setMathMatch(null);
             }}
           />
+          {pokeOverlayNode}
         </div>
       );
     }
@@ -2240,6 +2401,7 @@ export default function App() {
               setMathMatch(null);
             }}
           />
+          {pokeOverlayNode}
         </div>
       );
     }
@@ -2303,6 +2465,7 @@ export default function App() {
           onTriggerActiveAbility={handleTriggerActiveAbility}
           onAdvanceReveal={advanceAfterReveal}
         />
+        {pokeOverlayNode}
       </div>
     );
   }
@@ -2954,6 +3117,11 @@ export default function App() {
             }}
             assetOverrides={assetOverrides}
             activeWaitingRoom={mpRoom && mpRoom.phase === 'WAITING' ? mpRoom : null}
+            sharedOnlinePlayers={globalOnlinePlayers}
+            sharedPresenceLoaded={globalPresenceLoaded}
+            pokedCooldownMap={pokedCooldownMap}
+            pokeNowMs={pokeNowMs}
+            onPokePlayer={handlePokeOnlinePlayer}
             onRoomJoined={(room) => {
               soundFX.prime();
               mpRecordedRoomRef.current = null;
@@ -3116,6 +3284,8 @@ export default function App() {
         }}
         onConfirm={handleConfirmSheetAction}
       />
+
+      {pokeOverlayNode}
     </div>
   );
 }

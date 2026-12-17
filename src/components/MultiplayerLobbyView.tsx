@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Globe,
+  Hand,
   Lock,
   Play,
   Plus,
@@ -52,6 +53,11 @@ interface MultiplayerLobbyViewProps {
   onGoToAllDefeated: () => void;
   assetOverrides: AllAssetOverrides;
   activeWaitingRoom: MultiplayerRoom | null;
+  sharedOnlinePlayers?: MultiplayerPresence[];
+  sharedPresenceLoaded?: boolean;
+  pokedCooldownMap?: Record<string, number>;
+  pokeNowMs?: number;
+  onPokePlayer?: (target: MultiplayerPresence) => void;
   onRoomJoined: (room: MultiplayerRoom) => void;
   onRoomCancelled: () => void;
   onBackToSolo: () => void;
@@ -68,6 +74,11 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   onGoToAllDefeated,
   assetOverrides,
   activeWaitingRoom,
+  sharedOnlinePlayers,
+  sharedPresenceLoaded,
+  pokedCooldownMap = {},
+  pokeNowMs,
+  onPokePlayer,
   onRoomJoined,
   onRoomCancelled,
   onBackToSolo,
@@ -75,29 +86,36 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   const [selectedPreset, setSelectedPreset] = useState<MultiplayerPreset>(MULTIPLAYER_PRESETS[0]);
   const [isPublicRoom, setIsPublicRoom] = useState<boolean>(true);
   const [joinCode, setJoinCode] = useState<string>('');
-  const [onlinePlayers, setOnlinePlayers] = useState<MultiplayerPresence[]>([]);
-  const [presenceLoaded, setPresenceLoaded] = useState<boolean>(false);
+  const [localOnlinePlayers, setLocalOnlinePlayers] = useState<MultiplayerPresence[]>([]);
+  const [localPresenceLoaded, setLocalPresenceLoaded] = useState<boolean>(false);
   const [waitingRooms, setWaitingRooms] = useState<MultiplayerRoom[]>([]);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
+  const onlinePlayers = sharedOnlinePlayers ?? localOnlinePlayers;
+  const presenceLoaded = sharedPresenceLoaded ?? localPresenceLoaded;
+
   useEffect(() => {
+    if (sharedOnlinePlayers !== undefined) return;
     const status = activeWaitingRoom ? 'MATCHING' : 'LOBBY';
     void upsertPresence(sessionUid, playerName, selectedProtagonistId, status).catch(() => {});
     const timer = window.setInterval(() => {
       void upsertPresence(sessionUid, playerName, selectedProtagonistId, status).catch(() => {});
     }, 20_000);
     return () => window.clearInterval(timer);
-  }, [sessionUid, playerName, selectedProtagonistId, activeWaitingRoom]);
+  }, [sharedOnlinePlayers, sessionUid, playerName, selectedProtagonistId, activeWaitingRoom]);
 
   useEffect(() => {
     void cleanUpAllTestRooms();
-    const unsubPresence = subscribeOnlinePresence((players) => {
-      setOnlinePlayers(players);
-      setPresenceLoaded(true);
-    });
+    const unsubPresence =
+      sharedOnlinePlayers === undefined
+        ? subscribeOnlinePresence((players) => {
+            setLocalOnlinePlayers(players);
+            setLocalPresenceLoaded(true);
+          })
+        : () => {};
     const unsubRooms = subscribeWaitingRooms(setWaitingRooms);
     const tickId = window.setInterval(() => {
       setNowTick(Date.now());
@@ -107,7 +125,7 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
       unsubRooms();
       window.clearInterval(tickId);
     };
-  }, []);
+  }, [sharedOnlinePlayers]);
 
   const visibleWaitingRooms = waitingRooms.filter((room) => {
     const createdAtMs = room.createdAtMs ?? nowTick;
@@ -675,10 +693,12 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                     const role = PROTAGONIST_ROLES.find((r) => r.id === p.protagonistId);
                     const statusLabel =
                       p.status === 'IN_MATCH'
-                        ? '對戰中'
+                        ? '遊玩中'
                         : p.status === 'MATCHING'
                           ? '配對中'
                           : '大廳中';
+                    const isSelf = p.uid === sessionUid;
+                    const onCooldown = (pokedCooldownMap[p.uid] ?? 0) > (pokeNowMs ?? nowTick);
                     return (
                       <div
                         key={p.uid}
@@ -687,15 +707,27 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                         <div className="min-w-0">
                           <span className="block truncate font-bold text-white">
                             {p.displayName}
-                            {p.uid === sessionUid ? '（你）' : ''}
+                            {isSelf ? '（你）' : ''}
                           </span>
                           <span className="text-[10px] text-slate-400">
-                            {role?.name ?? '主角'}
+                            {role?.name ?? '主角'} · {statusLabel}
                           </span>
                         </div>
-                        <span className="shrink-0 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-300">
-                          {statusLabel}
-                        </span>
+                        {!isSelf && onPokePlayer ? (
+                          <button
+                            type="button"
+                            disabled={onCooldown}
+                            onClick={() => onPokePlayer(p)}
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-300"
+                          >
+                            <Hand className="h-3 w-3" />
+                            <span>{onCooldown ? '已戳' : '戳一下'}</span>
+                          </button>
+                        ) : (
+                          <span className="shrink-0 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-300">
+                            {statusLabel}
+                          </span>
+                        )}
                       </div>
                     );
                   })}

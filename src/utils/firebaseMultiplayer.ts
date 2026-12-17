@@ -1297,3 +1297,141 @@ export async function forfeitMultiplayerMatch(roomCode: string, uid: string): Pr
     handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
   }
 }
+
+export type PokeStatus = 'PENDING' | 'ACCEPTED' | 'DISMISSED';
+
+export interface MultiplayerPoke {
+  id: string;
+  fromUid: string;
+  fromName: string;
+  fromProtagonistId: string;
+  toUid: string;
+  toName: string;
+  roomCode: string;
+  status: PokeStatus;
+  updatedAtMs: number;
+}
+
+export const POKE_EXPIRE_MS = 90_000;
+
+export function buildPokeDocId(fromUid: string, toUid: string): string {
+  const safeFrom = fromUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
+  const safeTo = toUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
+  return `${safeFrom}__${safeTo}`.slice(0, 128);
+}
+
+export async function sendPokeInvite(params: {
+  fromUid: string;
+  fromName: string;
+  fromProtagonistId: string;
+  toUid: string;
+  toName: string;
+  roomCode?: string;
+}): Promise<void> {
+  if (!params.fromUid || !params.toUid || params.fromUid === params.toUid) {
+    return;
+  }
+  const pokeId = buildPokeDocId(params.fromUid, params.toUid);
+  const ref = doc(db, 'mp_pokes', pokeId);
+  const safeFromName = params.fromName.trim().slice(0, 32) || '挑戰玩家';
+  const safeToName = params.toName.trim().slice(0, 32) || '在線玩家';
+  const safeProtagId = params.fromProtagonistId.trim().slice(0, 32) || 'protag_1';
+  const cleanCode = (params.roomCode ?? '').trim().toUpperCase();
+  const safeRoomCode = /^[A-Z0-9]{4,8}$/.test(cleanCode) ? cleanCode : '';
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        tx.set(ref, {
+          id: pokeId,
+          fromUid: params.fromUid,
+          fromName: safeFromName,
+          fromProtagonistId: safeProtagId,
+          toUid: params.toUid,
+          toName: safeToName,
+          roomCode: safeRoomCode,
+          status: 'PENDING',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(ref, {
+          fromName: safeFromName,
+          fromProtagonistId: safeProtagId,
+          toName: safeToName,
+          roomCode: safeRoomCode,
+          status: 'PENDING',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `mp_pokes/${pokeId}`);
+  }
+}
+
+export function subscribeIncomingPokes(
+  toUid: string,
+  onUpdate: (pokes: MultiplayerPoke[]) => void,
+): Unsubscribe {
+  const q = query(
+    collection(db, 'mp_pokes'),
+    where('toUid', '==', toUid),
+    where('status', '==', 'PENDING'),
+    limit(15),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const now = Date.now();
+      const rows: MultiplayerPoke[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        const updatedMs =
+          typeof d.updatedAt?.toMillis === 'function' ? d.updatedAt.toMillis() : now;
+        if (now - updatedMs <= POKE_EXPIRE_MS) {
+          rows.push({
+            id: String(d.id ?? docSnap.id),
+            fromUid: String(d.fromUid ?? ''),
+            fromName: String(d.fromName ?? '玩家'),
+            fromProtagonistId: String(d.fromProtagonistId ?? 'protag_1'),
+            toUid: String(d.toUid ?? toUid),
+            toName: String(d.toName ?? '你'),
+            roomCode: String(d.roomCode ?? ''),
+            status: (d.status as PokeStatus) ?? 'PENDING',
+            updatedAtMs: updatedMs,
+          });
+        }
+      });
+      rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onUpdate(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'mp_pokes');
+    },
+  );
+}
+
+export async function respondToPokeInvite(
+  pokeId: string,
+  nextStatus: 'ACCEPTED' | 'DISMISSED',
+): Promise<void> {
+  if (!pokeId) return;
+  const ref = doc(db, 'mp_pokes', pokeId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const cur = snap.data();
+      if (cur.status !== 'PENDING') return;
+      tx.update(ref, {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_pokes/${pokeId}`);
+  }
+}
+

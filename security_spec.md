@@ -7,6 +7,7 @@
 4. Per-player timer cap invariant: `host.questionDurationMs` and `guest.questionDurationMs` must always remain within `[baseQuestionTimeMs, baseQuestionTimeMs + 3000]` (enforcing the maximum +3s time-extension skill cap).
 5. Hearts and match outcome invariants: `hearts` is bounded `0..2`, `punishHits` is bounded `0..8`, `punishHits` never exceeds `settlement.targetPunishHits`, and once `mp_rooms/{roomCode}` reaches `phase == 'SUMMARY'`, the document is terminally locked and rejects all subsequent updates.
 6. In `mp_rooms/{roomCode}`, joining requires `guestUid != hostUid`, room creation forbids non-empty `guestUid`, every phase transition validates `isValidRoom` plus `affectedKeys().hasOnly(...)`, private/active rooms cannot be enumerated via `list`, and unmatched paths are denied by default (`allow read, write: if false`).
+7. In `mp_pokes/{pokeId}`, `pokeId` must match `^[a-zA-Z0-9_-]{12,128}$` with `id == pokeId`, `fromUid != toUid`, bounded display names (`<= 32`), valid status enum (`PENDING`, `ACCEPTED`, `DISMISSED`), `roomCode` empty or valid room code, immutable `fromUid`/`toUid`/`createdAt`, server-timestamp enforcement (`createdAt`/`updatedAt == request.time`), and `list` restricted strictly to `PENDING` invitations with valid `toUid`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Identity Spoofing on Presence**: Creating `/mp_presence/otherUid` with `{ uid: "spoofedUid", ... }` -> DENIED (`uid != docId`).

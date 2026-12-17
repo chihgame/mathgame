@@ -283,5 +283,65 @@ service cloud.firestore {
         && existing().phase == 'WAITING'
         && existing().guestUid == '';
     }
+
+    function isValidPokeId(id) {
+      return id is string && id.size() >= 12 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidPoke(data, pokeId) {
+      return data.keys().hasAll([
+          'id', 'fromUid', 'fromName', 'fromProtagonistId',
+          'toUid', 'toName', 'roomCode', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fromUid', 'fromName', 'fromProtagonistId',
+          'toUid', 'toName', 'roomCode', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id == pokeId
+        && isValidPokeId(data.id)
+        && isValidId(data.fromUid)
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 32
+        && isValidProtagonistId(data.fromProtagonistId)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 32
+        && (data.roomCode == '' || isValidRoomCode(data.roomCode))
+        && data.status in ['PENDING', 'ACCEPTED', 'DISMISSED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 4: Real-time online player battle poke invitations (ephemeral, zero PII)
+    match /mp_pokes/{pokeId} {
+      allow get: if isValidPokeId(pokeId);
+      allow list: if existing().status == 'PENDING'
+        && existing().toUid is string
+        && existing().toUid.size() >= 8;
+
+      allow create: if isValidPokeId(pokeId)
+        && isValidPoke(incoming(), pokeId)
+        && incoming().status == 'PENDING'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidPokeId(pokeId)
+        && isValidPoke(incoming(), pokeId)
+        && incoming().id == existing().id
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'PENDING'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fromName', 'fromProtagonistId', 'toName', 'roomCode', 'status', 'updatedAt'
+            ]))
+          || (existing().status == 'PENDING'
+            && incoming().status in ['ACCEPTED', 'DISMISSED']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isValidPokeId(pokeId);
+    }
   }
 }
