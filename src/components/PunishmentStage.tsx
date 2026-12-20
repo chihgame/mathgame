@@ -504,7 +504,7 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
               <div className="space-y-2.5 rounded-xl border border-rose-400/45 bg-[#0E1629] p-3.5 shadow-lg">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <label htmlFor="mp-winner-taunt" className="font-black text-amber-300">
-                    輸入給「{victimName}」的嘲諷語句（選填）
+                    自由輸入嘲笑「{victimName}」的話語（會同步顯示給對方看）
                   </label>
                   {typeof multiplayerRemainSec === 'number' && !isAutoTakeoverActive && (
                     <span className="font-mono-num font-black text-rose-300">
@@ -525,7 +525,7 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
                       triggerManualStrike();
                     }
                   }}
-                  placeholder="輸入想說的話，打這一掌時會同步顯示給對手看⋯⋯"
+                  placeholder="自由發揮你想嘲笑對方的話，打下去立刻顯示⋯⋯"
                   className="w-full rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                 />
 

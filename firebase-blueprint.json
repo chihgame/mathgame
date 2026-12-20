@@ -23,6 +23,13 @@
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_-]+$"
         },
+        "accountKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 48,
+          "pattern": "^[a-z0-9_-]+$",
+          "description": "Non-reversible normalized account hash used to deduplicate multiple tabs for the same account."
+        },
         "displayName": {
           "type": "string",
           "minLength": 1,
@@ -72,7 +79,7 @@
         },
         "phase": {
           "type": "string",
-          "enum": ["WAITING", "COUNTDOWN", "QUESTION", "REVEAL", "PUNISHMENT", "SUMMARY"]
+          "enum": ["WAITING", "COUNTDOWN", "QUESTION", "REVEAL", "PUNISHMENT", "LINEUP_PUNISH", "SUMMARY"]
         },
         "roundNumber": { "type": "integer" },
         "hostUid": {
@@ -82,6 +89,8 @@
           "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "guestUid": { "type": "string", "maxLength": 64 },
+        "hostAccountKey": { "type": "string", "maxLength": 48 },
+        "guestAccountKey": { "type": "string", "maxLength": 48 },
         "host": { "type": "object", "description": "Active host slot including bounded display name and optional socialHandle (<= 32 chars)." },
         "guest": { "type": "object", "description": "Guest slot (empty or active) including bounded display name and optional socialHandle (<= 32 chars)." },
         "questionIds": { "type": "array" },
@@ -98,15 +107,21 @@
         "settlement": { "type": "object" },
         "punishHits": { "type": "integer" },
         "punishLog": { "type": "array" },
+        "loserAllDefeated": { "type": "boolean" },
+        "lineupHits": { "type": "integer" },
+        "lineupMessage": { "type": "string", "maxLength": 120 },
+        "rematchRoomCode": { "type": "string", "maxLength": 8 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "code", "isPublic", "baseQuestionTimeMs", "difficultyStage", "phase", "roundNumber",
-        "hostUid", "guestUid", "host", "guest",
+        "hostUid", "guestUid", "hostAccountKey", "guestAccountKey", "host", "guest",
         "questionIds", "questionOrders", "questionIndex", "questionStartedAtMs",
         "revealCorrectIndex", "winnerUid", "loserUid", "endReason",
-        "settlement", "punishHits", "punishLog", "createdAt", "updatedAt"
+        "settlement", "punishHits", "punishLog",
+        "loserAllDefeated", "lineupHits", "lineupMessage", "rematchRoomCode",
+        "createdAt", "updatedAt"
       ]
     },
     "MultiplayerPoke": {
@@ -114,145 +129,71 @@
       "description": "Ephemeral 1v1 battle poke/invitation between online players (zero PII).",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 12,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "fromUid": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "fromName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "fromProtagonistId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "toUid": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "toName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "roomCode": {
-          "type": "string",
-          "maxLength": 8
-        },
-        "status": {
-          "type": "string",
-          "enum": ["PENDING", "ACCEPTED", "DISMISSED"]
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 12, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fromUid": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "fromProtagonistId": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "toUid": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "toName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "roomCode": { "type": "string", "maxLength": 8 },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DISMISSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "fromUid",
-        "fromName",
-        "fromProtagonistId",
-        "toUid",
-        "toName",
-        "roomCode",
-        "status",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "fromUid", "fromName", "fromProtagonistId", "toUid", "toName", "roomCode", "status", "createdAt", "updatedAt"]
     },
     "DirectMessage": {
       "title": "DirectMessage",
       "description": "Ephemeral 1-on-1 private message between players retained for 3 hours (zero PII).",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 12,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "threadId": {
-          "type": "string",
-          "minLength": 17,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "fromUid": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "fromName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "fromProtagonistId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "toUid": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_-]+$"
-        },
-        "toName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "text": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "isRead": {
-          "type": "boolean"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 12, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "threadId": { "type": "string", "minLength": 17, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fromUid": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "fromProtagonistId": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "toUid": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "toName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "threadId",
-        "fromUid",
-        "fromName",
-        "fromProtagonistId",
-        "toUid",
-        "toName",
-        "text",
-        "isRead",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "threadId", "fromUid", "fromName", "fromProtagonistId", "toUid", "toName", "text", "isRead", "createdAt", "updatedAt"]
+    },
+    "HeadToHeadRecord": {
+      "title": "HeadToHeadRecord",
+      "description": "Immutable multiplayer match outcome between two accounts for entrance screen head-to-head stats (zero PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "pairKey": { "type": "string", "minLength": 9, "maxLength": 100, "pattern": "^[a-z0-9_-]+$" },
+        "accountA": { "type": "string", "minLength": 4, "maxLength": 48, "pattern": "^[a-z0-9_-]+$" },
+        "accountB": { "type": "string", "minLength": 4, "maxLength": 48, "pattern": "^[a-z0-9_-]+$" },
+        "winnerAccount": { "type": "string", "maxLength": 48 },
+        "loserAccount": { "type": "string", "maxLength": 48 },
+        "isTie": { "type": "boolean" },
+        "isLineupPunish": { "type": "boolean" },
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 8, "pattern": "^[A-Z0-9]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pairKey", "accountA", "accountB", "winnerAccount", "loserAccount", "isTie", "isLineupPunish", "roomCode", "createdAt"]
+    },
+    "LineupWallEntry": {
+      "title": "LineupWallEntry",
+      "description": "Immutable record wall entry when a player is sent into lineup punishment by an opponent, including parting message (zero PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "targetAccountKey": { "type": "string", "minLength": 4, "maxLength": 48, "pattern": "^[a-z0-9_-]+$" },
+        "fromAccountKey": { "type": "string", "minLength": 4, "maxLength": 48, "pattern": "^[a-z0-9_-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "fromProtagonistId": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 8, "pattern": "^[A-Z0-9]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetAccountKey", "fromAccountKey", "fromName", "fromProtagonistId", "message", "roomCode", "createdAt"]
     }
   },
   "firestore": {
@@ -262,11 +203,11 @@
     },
     "/mp_presence/{uid}": {
       "schema": { "$ref": "#/entities/MultiplayerPresence" },
-      "description": "Active player online and matchmaking presence heartbeats."
+      "description": "Active player online and matchmaking presence heartbeats with optional accountKey deduplication."
     },
     "/mp_rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/MultiplayerRoom" },
-      "description": "Real-time 1v1 multiplayer math battle rooms with strict state-machine update rules."
+      "description": "Real-time 1v1 multiplayer math battle rooms with strict state-machine update rules, lineup punishment phase, and rematch room link."
     },
     "/mp_pokes/{pokeId}": {
       "schema": { "$ref": "#/entities/MultiplayerPoke" },
@@ -275,6 +216,14 @@
     "/mp_direct_messages/{msgId}": {
       "schema": { "$ref": "#/entities/DirectMessage" },
       "description": "Real-time 1-on-1 private chat messages retained for 3 hours."
+    },
+    "/mp_h2h/{recordId}": {
+      "schema": { "$ref": "#/entities/HeadToHeadRecord" },
+      "description": "Immutable account-to-account multiplayer match outcome log."
+    },
+    "/mp_wall/{entryId}": {
+      "schema": { "$ref": "#/entities/LineupWallEntry" },
+      "description": "Immutable lineup punishment record wall entries displayed on the right side of the history tab."
     }
   }
 }

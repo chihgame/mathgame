@@ -1,8 +1,19 @@
 import React from 'react';
-import { Trophy, RotateCcw, Home, Heart, ArrowRight, Swords, Scale } from 'lucide-react';
-import { GAME_CONFIG, type BossProfile } from '../shared/gameData';
+import { Trophy, RotateCcw, Home, Heart, ArrowRight, Swords, Scale, Sparkles } from 'lucide-react';
+import {
+  GAME_CONFIG,
+  type BossProfile,
+  type ProtagonistPunishStatus,
+} from '../shared/gameData';
 import type { MatchEndReason } from '../utils/firebaseMultiplayer';
 import { WrongQuestionsReviewPanel, type MissedQuestionReview } from './PunishmentStage';
+
+export interface RematchProtagonistOption {
+  id: string;
+  name: string;
+  avatar: string;
+  avatarClass?: string;
+}
 
 export interface MultiplayerMatchSummary {
   roomCode: string;
@@ -19,7 +30,18 @@ export interface MultiplayerMatchSummary {
   oppAvatarClass?: string;
   oppHearts: number;
   oppCorrect: number;
+  lineupMessage?: string;
   wrongReviews?: MissedQuestionReview[];
+  rematchRoomCode?: string;
+  rematchBusy?: boolean;
+  protagonistOptions?: RematchProtagonistOption[];
+  selectedProtagonistId?: string;
+  protagonistPunishMap?: Record<string, ProtagonistPunishStatus>;
+  allProtagonistsDefeated?: boolean;
+  onSelectProtagonist?: (protagonistId: string) => void;
+  onRequestRematch?: (protagonistId: string) => void;
+  onJoinRematch?: (roomCode: string, protagonistId: string) => void;
+  onGoToAllDefeated?: () => void;
   onBackToMultiplayerLobby: () => void;
 }
 
@@ -214,10 +236,116 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             </div>
           </div>
 
+          {mp.lineupMessage && (
+            <div className="mt-5 rounded-xl border border-fuchsia-400/50 bg-fuchsia-950/35 px-4 py-3 text-left">
+              <div className="text-[11px] font-black text-fuchsia-300">
+                排隊打屁股記錄牆留言
+              </div>
+              <p className="mt-1 text-sm font-bold text-white">「{mp.lineupMessage}」</p>
+            </div>
+          )}
+
+          {/* Rematch & Quick Character Picker */}
+          {(mp.onRequestRematch || mp.onJoinRematch || mp.onGoToAllDefeated) && (
+            <div className="mt-6 space-y-3 rounded-xl border border-sky-400/35 bg-[#0E1629] p-4 text-left">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-black text-sky-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>再對戰一次 · 快速選角</span>
+                </div>
+                {mp.rematchRoomCode && (
+                  <span className="font-mono-num text-[11px] font-black text-emerald-300">
+                    對方已開房 #{mp.rematchRoomCode}
+                  </span>
+                )}
+              </div>
+
+              {mp.protagonistOptions && mp.protagonistOptions.length > 0 && !mp.allProtagonistsDefeated && (
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  {mp.protagonistOptions.map((role) => {
+                    const st = mp.protagonistPunishMap?.[role.id] ?? 'NORMAL';
+                    const isDefeated = st !== 'NORMAL';
+                    const isSelected = mp.selectedProtagonistId === role.id;
+                    return (
+                      <button
+                        key={role.id}
+                        type="button"
+                        disabled={isDefeated}
+                        onClick={() => mp.onSelectProtagonist?.(role.id)}
+                        className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 text-center transition-all ${
+                          isDefeated
+                            ? 'cursor-not-allowed border-slate-800 bg-slate-900/50 opacity-45'
+                            : isSelected
+                              ? 'border-amber-400 bg-amber-400/15 ring-1 ring-amber-400/50'
+                              : 'border-slate-700 bg-slate-900/70 hover:border-sky-400/70'
+                        }`}
+                      >
+                        <img
+                          src={role.avatar}
+                          alt={role.name}
+                          referrerPolicy="no-referrer"
+                          className={`h-11 w-9 rounded object-cover ${role.avatarClass || 'object-top'}`}
+                        />
+                        <span className="w-full truncate text-[10px] font-bold text-slate-200">
+                          {role.name}
+                        </span>
+                        <span
+                          className={`text-[9px] font-bold ${
+                            isDefeated ? 'text-rose-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {isDefeated ? '受罰中' : '可出戰'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {mp.allProtagonistsDefeated ? (
+                <button
+                  type="button"
+                  onClick={mp.onGoToAllDefeated}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-fuchsia-500 px-5 py-3 text-sm font-black text-white transition-colors hover:bg-fuchsia-400"
+                >
+                  <span>全體主角已受罰 · 前往重置角色後再戰</span>
+                </button>
+              ) : mp.rematchRoomCode && mp.onJoinRematch ? (
+                <button
+                  type="button"
+                  disabled={mp.rematchBusy || !mp.selectedProtagonistId}
+                  onClick={() =>
+                    mp.onJoinRematch?.(mp.rematchRoomCode!, mp.selectedProtagonistId!)
+                  }
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 px-5 py-3 text-sm font-black text-slate-950 transition-colors hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Swords className="h-4 w-4" />
+                  <span>
+                    {mp.rematchBusy
+                      ? '正在加入再戰房⋯⋯'
+                      : `接受再戰！加入房間 #${mp.rematchRoomCode}`}
+                  </span>
+                </button>
+              ) : mp.onRequestRematch ? (
+                <button
+                  type="button"
+                  disabled={mp.rematchBusy || !mp.selectedProtagonistId}
+                  onClick={() => mp.onRequestRematch?.(mp.selectedProtagonistId!)}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-400 px-5 py-3 text-sm font-black text-slate-950 transition-colors hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>
+                    {mp.rematchBusy ? '正在建立再戰房間⋯⋯' : '再對戰一次（開新房邀請對手）'}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={mp.onBackToMultiplayerLobby}
-            className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3.5 text-sm font-black text-slate-950 transition-colors hover:bg-amber-300"
+            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-5 py-3 text-sm font-bold text-slate-200 transition-colors hover:bg-slate-700"
           >
             <Home className="h-4 w-4" />
             <span>返回連線對戰大廳</span>

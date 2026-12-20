@@ -15,6 +15,7 @@ import {
   type ProtagonistAbility,
   type TriviaCategory,
 } from '../shared/gameData';
+import type { HeadToHeadSummary } from '../utils/firebaseMultiplayer';
 
 export interface ArenaProtagonist {
   name: string;
@@ -91,6 +92,7 @@ interface QuizBattleArenaProps {
   teacher: ArenaTeacher;
   opponent?: ArenaOpponent | null;
   roomCode?: string;
+  headToHead?: HeadToHeadSummary | null;
   onSelectAnswer: (index: number) => void;
   onTriggerActiveAbility: () => void;
   onAdvanceReveal?: () => void;
@@ -111,6 +113,7 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
   teacher,
   opponent = null,
   roomCode,
+  headToHead = null,
   onSelectAnswer,
   onTriggerActiveAbility,
   onAdvanceReveal,
@@ -496,6 +499,65 @@ export const QuizBattleArena: React.FC<QuizBattleArenaProps> = ({
               </>
             )}
           </p>
+
+          {isMultiplayer && opponent && (
+            <div className="mx-auto mt-6 max-w-xl rounded-2xl border border-sky-400/35 bg-[#0E1629] p-4 text-center shadow-inner">
+              <div className="text-xs font-black tracking-wide text-sky-300">
+                與「{opponent.name}」帳號的歷史交戰紀錄
+              </div>
+              {headToHead && headToHead.totalMatches > 0 ? (
+                <div className="mt-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-center gap-4 text-base font-black">
+                    <span className="font-mono-num text-emerald-400">
+                      {headToHead.wins} 勝
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="font-mono-num text-rose-400">
+                      {headToHead.losses} 敗
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="font-mono-num text-amber-300">
+                      {headToHead.ties} 平
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-center">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-black ${
+                        headToHead.lastOutcome === 'SENT_TO_LINEUP'
+                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                          : headToHead.lastOutcome === 'WIN'
+                            ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                            : headToHead.lastOutcome === 'PUT_IN_LINEUP'
+                              ? 'border-fuchsia-400/80 bg-fuchsia-600/25 text-fuchsia-100'
+                              : headToHead.lastOutcome === 'LOSS'
+                                ? 'border-rose-400/60 bg-rose-500/15 text-rose-200'
+                                : 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                      }`}
+                    >
+                      <span>
+                        {headToHead.lastOutcome === 'SENT_TO_LINEUP'
+                          ? '前次結果：勝利（將對方送進排隊打屁股！）'
+                          : headToHead.lastOutcome === 'WIN'
+                            ? '前次結果：勝利'
+                            : headToHead.lastOutcome === 'PUT_IN_LINEUP'
+                              ? '前次結果：落敗（被打進排隊打屁股）'
+                              : headToHead.lastOutcome === 'LOSS'
+                                ? '前次結果：失敗'
+                                : '前次結果：平手'}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-2 text-xs font-bold text-slate-300">
+                  首度交手！尚未有歷史對戰紀錄，這場就來分出勝負吧！
+                </div>
+              )}
+              <div className="mt-3 text-[11px] font-semibold text-amber-300/90">
+                即將進入第 1 題，請做好準備⋯⋯
+              </div>
+            </div>
+          )}
         </div>
       )}
 

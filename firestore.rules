@@ -22,6 +22,10 @@ service cloud.firestore {
       return id is string && id.size() >= 8 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
+    function isValidAccountKey(k) {
+      return k is string && k.size() >= 4 && k.size() <= 48 && k.matches('^[a-z0-9_-]+$');
+    }
+
     function isValidProtagonistId(id) {
       return id is string && id.size() >= 1 && id.size() <= 32 && id.matches('^[a-zA-Z0-9_-]+$');
     }
@@ -35,9 +39,10 @@ service cloud.firestore {
           'uid', 'displayName', 'protagonistId', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'protagonistId', 'status', 'createdAt', 'updatedAt'
+          'uid', 'accountKey', 'displayName', 'protagonistId', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
+        && (!('accountKey' in data) || data.accountKey == '' || isValidAccountKey(data.accountKey))
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
         && isValidProtagonistId(data.protagonistId)
         && data.status in ['LOBBY', 'MATCHING', 'IN_MATCH']
@@ -60,15 +65,17 @@ service cloud.firestore {
     }
 
     function isValidRoom(data, roomCode) {
-      return data.size() == 23
+      return data.size() == 29
         && data.code == roomCode
         && isValidRoomCode(data.code)
         && data.isPublic is bool
         && data.baseQuestionTimeMs is int && data.baseQuestionTimeMs in [8000, 10000, 12000]
         && data.difficultyStage is int && data.difficultyStage >= 1 && data.difficultyStage <= 11
-        && data.phase in ['WAITING', 'COUNTDOWN', 'QUESTION', 'REVEAL', 'PUNISHMENT', 'SUMMARY']
+        && data.phase in ['WAITING', 'COUNTDOWN', 'QUESTION', 'REVEAL', 'PUNISHMENT', 'LINEUP_PUNISH', 'SUMMARY']
         && data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 999
         && isValidId(data.hostUid)
+        && (data.hostAccountKey == '' || isValidAccountKey(data.hostAccountKey))
+        && (data.guestAccountKey == '' || isValidAccountKey(data.guestAccountKey))
         && isValidActiveSlot(data.host, data.baseQuestionTimeMs)
         && ((data.guestUid == '' && data.guest is map && data.guest.protagonistId == '') || (isValidId(data.guestUid) && isValidActiveSlot(data.guest, data.baseQuestionTimeMs)))
         && data.questionIds is list && data.questionIds.size() == 10 && data.questionIds[0] is string
@@ -80,6 +87,10 @@ service cloud.firestore {
         && data.settlement is map
         && data.punishHits is int && data.punishHits >= 0 && data.punishHits <= 8
         && data.punishLog is list && data.punishLog.size() <= 20
+        && data.loserAllDefeated is bool
+        && data.lineupHits is int && data.lineupHits >= 0 && data.lineupHits <= 6
+        && data.lineupMessage is string && data.lineupMessage.size() <= 120
+        && (data.rematchRoomCode == '' || isValidRoomCode(data.rematchRoomCode))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -87,10 +98,12 @@ service cloud.firestore {
     function hasRoomCreateKeys(data) {
       return data.keys().hasOnly([
         'code', 'isPublic', 'baseQuestionTimeMs', 'difficultyStage', 'phase', 'roundNumber',
-        'hostUid', 'guestUid', 'host', 'guest',
+        'hostUid', 'guestUid', 'hostAccountKey', 'guestAccountKey', 'host', 'guest',
         'questionIds', 'questionOrders', 'questionIndex', 'questionStartedAtMs',
         'revealCorrectIndex', 'winnerUid', 'loserUid', 'endReason',
-        'settlement', 'punishHits', 'punishLog', 'createdAt', 'updatedAt'
+        'settlement', 'punishHits', 'punishLog',
+        'loserAllDefeated', 'lineupHits', 'lineupMessage', 'rematchRoomCode',
+        'createdAt', 'updatedAt'
       ]);
     }
 
@@ -101,6 +114,7 @@ service cloud.firestore {
         && incoming().difficultyStage == existing().difficultyStage
         && incoming().roundNumber == existing().roundNumber
         && incoming().hostUid == existing().hostUid
+        && incoming().hostAccountKey == existing().hostAccountKey
         && incoming().createdAt == existing().createdAt;
     }
 
@@ -111,7 +125,7 @@ service cloud.firestore {
         && incoming().guestUid != existing().hostUid
         && incoming().phase == 'COUNTDOWN'
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'guestUid', 'guest', 'phase', 'updatedAt'
+          'guestUid', 'guestAccountKey', 'guest', 'phase', 'updatedAt'
         ]);
     }
 
@@ -186,6 +200,18 @@ service cloud.firestore {
         ]);
     }
 
+    function isMarkLoserAllDefeatedAction() {
+      return existing().phase == 'PUNISHMENT'
+        && incoming().phase == 'PUNISHMENT'
+        && existing().loserAllDefeated == false
+        && incoming().loserAllDefeated == true
+        && incoming().guestUid == existing().guestUid
+        && incoming().winnerUid == existing().winnerUid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'loserAllDefeated', 'updatedAt'
+        ]);
+    }
+
     function isPunishStrikeAction() {
       return existing().phase == 'PUNISHMENT'
         && incoming().phase == 'PUNISHMENT'
@@ -200,12 +226,48 @@ service cloud.firestore {
 
     function isCompletePunishAction() {
       return existing().phase == 'PUNISHMENT'
-        && incoming().phase == 'SUMMARY'
         && existing().punishHits >= existing().settlement.targetPunishHits
         && incoming().guestUid == existing().guestUid
         && incoming().winnerUid == existing().winnerUid
+        && (
+          (incoming().phase == 'LINEUP_PUNISH' && incoming().loserAllDefeated == true && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'loserAllDefeated', 'updatedAt']))
+          || (incoming().phase == 'SUMMARY' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'updatedAt']))
+        );
+    }
+
+    function isLineupStrikeAction() {
+      return existing().phase == 'LINEUP_PUNISH'
+        && incoming().phase == 'LINEUP_PUNISH'
+        && existing().lineupHits < 6
+        && incoming().lineupHits == existing().lineupHits + 1
+        && incoming().guestUid == existing().guestUid
+        && incoming().winnerUid == existing().winnerUid
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'phase', 'updatedAt'
+          'lineupHits', 'lineupMessage', 'updatedAt'
+        ]);
+    }
+
+    function isCompleteLineupAction() {
+      return existing().phase == 'LINEUP_PUNISH'
+        && incoming().phase == 'SUMMARY'
+        && incoming().guestUid == existing().guestUid
+        && incoming().winnerUid == existing().winnerUid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phase', 'lineupHits', 'lineupMessage', 'updatedAt'
+        ]);
+    }
+
+    function isSetRematchRoomAction() {
+      return existing().phase == 'SUMMARY'
+        && incoming().phase == 'SUMMARY'
+        && existing().rematchRoomCode == ''
+        && isValidRoomCode(incoming().rematchRoomCode)
+        && incoming().guestUid == existing().guestUid
+        && incoming().winnerUid == existing().winnerUid
+        && incoming().loserUid == existing().loserUid
+        && incoming().endReason == existing().endReason
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'rematchRoomCode', 'updatedAt'
         ]);
     }
 
@@ -244,7 +306,7 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'protagonistId', 'status', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['accountKey', 'displayName', 'protagonistId', 'status', 'updatedAt']);
 
       allow delete: if isValidId(uid);
     }
@@ -254,7 +316,9 @@ service cloud.firestore {
         || (existing().phase == 'COUNTDOWN' && (isStartQuestionAction() || isForfeitMatchAction()))
         || (existing().phase == 'QUESTION' && (isHostQuestionAction() || isGuestQuestionAction() || isRevealRoundAction() || isForfeitMatchAction()))
         || (existing().phase == 'REVEAL' && (isNextQuestionAction() || isFinalizeMatchAction() || isForfeitMatchAction()))
-        || (existing().phase == 'PUNISHMENT' && (isPunishStrikeAction() || isCompletePunishAction()));
+        || (existing().phase == 'PUNISHMENT' && (isMarkLoserAllDefeatedAction() || isPunishStrikeAction() || isCompletePunishAction()))
+        || (existing().phase == 'LINEUP_PUNISH' && (isLineupStrikeAction() || isCompleteLineupAction()))
+        || (existing().phase == 'SUMMARY' && isSetRematchRoomAction());
     }
 
     // Collection 3: Real-time 1v1 10-question math battle rooms (zero PII, state-machine enforced)
@@ -267,15 +331,19 @@ service cloud.firestore {
         && isValidRoom(incoming(), roomCode)
         && hasRoomCreateKeys(incoming())
         && incoming().guestUid == ''
+        && incoming().guestAccountKey == ''
         && incoming().phase == 'WAITING'
         && incoming().punishHits == 0
+        && incoming().loserAllDefeated == false
+        && incoming().lineupHits == 0
+        && incoming().lineupMessage == ''
+        && incoming().rematchRoomCode == ''
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
       allow update: if isValidRoomCode(roomCode)
         && isValidRoom(incoming(), roomCode)
         && roomCoreImmutable()
-        && existing().phase != 'SUMMARY'
         && incoming().updatedAt == request.time
         && canUpdateRoom();
 
@@ -407,6 +475,85 @@ service cloud.firestore {
 
       allow delete: if isValidDmId(msgId)
         && request.time > existing().createdAt + duration.value(3, 'h');
+    }
+
+    function isValidH2hId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 32 && id.matches('^[A-Z0-9_-]+$');
+    }
+
+    function isValidPairKey(k) {
+      return k is string && k.size() >= 9 && k.size() <= 100 && k.matches('^[a-z0-9_-]+$');
+    }
+
+    function isValidH2h(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'pairKey', 'accountA', 'accountB', 'winnerAccount',
+          'loserAccount', 'isTie', 'isLineupPunish', 'roomCode', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'pairKey', 'accountA', 'accountB', 'winnerAccount',
+          'loserAccount', 'isTie', 'isLineupPunish', 'roomCode', 'createdAt'
+        ])
+        && data.id == recordId
+        && isValidH2hId(data.id)
+        && isValidPairKey(data.pairKey)
+        && isValidAccountKey(data.accountA)
+        && isValidAccountKey(data.accountB)
+        && data.accountA != data.accountB
+        && (data.winnerAccount == '' || isValidAccountKey(data.winnerAccount))
+        && (data.loserAccount == '' || isValidAccountKey(data.loserAccount))
+        && data.isTie is bool
+        && data.isLineupPunish is bool
+        && isValidRoomCode(data.roomCode)
+        && data.createdAt is timestamp;
+    }
+
+    // Collection 6: Immutable account-to-account multiplayer match outcome log (zero PII)
+    match /mp_h2h/{recordId} {
+      allow get: if isValidH2hId(recordId);
+      allow list: if isValidPairKey(existing().pairKey);
+
+      allow create: if isValidH2hId(recordId)
+        && isValidH2h(incoming(), recordId)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    function isValidWallEntryId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidWallEntry(data, entryId) {
+      return data.keys().hasAll([
+          'id', 'targetAccountKey', 'fromAccountKey', 'fromName',
+          'fromProtagonistId', 'message', 'roomCode', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetAccountKey', 'fromAccountKey', 'fromName',
+          'fromProtagonistId', 'message', 'roomCode', 'createdAt'
+        ])
+        && data.id == entryId
+        && isValidWallEntryId(data.id)
+        && isValidAccountKey(data.targetAccountKey)
+        && isValidAccountKey(data.fromAccountKey)
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 32
+        && isValidProtagonistId(data.fromProtagonistId)
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 120
+        && isValidRoomCode(data.roomCode)
+        && data.createdAt is timestamp;
+    }
+
+    // Collection 7: Immutable lineup punishment record wall entries (zero PII)
+    match /mp_wall/{entryId} {
+      allow get: if isValidWallEntryId(entryId);
+      allow list: if isValidAccountKey(existing().targetAccountKey);
+
+      allow create: if isValidWallEntryId(entryId)
+        && isValidWallEntry(incoming(), entryId)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
     }
   }
 }

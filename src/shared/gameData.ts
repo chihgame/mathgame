@@ -23,6 +23,8 @@ export interface BossProfile {
   city: string;
   questionTimeMs: number;
   catchphrase: string;
+  spankedTaunt?: string;
+  ultimateSpankedTaunt?: string;
   punishLine: string;
   trapMockLine: string;
   clearLine: string;
@@ -295,6 +297,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(1),
     stageMechanicLabel: '15 秒充裕計時 · 基礎混合計算',
     catchphrase: '第 1 關每題有整整 15 秒喔！加減乘除都要算仔細，失敗會有小小懲罰喔～♪',
+    spankedTaunt: '哎呀～上次小屁股才被老師拍紅過，現在又敢走回操場教室啦？這次可別再害羞得求饒喔♪',
+    ultimateSpankedTaunt: '哇～你可是被老師執行過終極打屁股的人呢！上次紅撲撲的樣子老師還記得清清楚楚喔，再來一次嗎？♪',
     punishLine: '「嘿嘿～連基礎算術都算錯喔？乖乖把小屁股翹高，啪～讓老師好好感受一下你羞紅的樣子吧♪」',
     trapMockLine: '老師插腰笑著調侃：「這題明明這麼簡單，我都特意畫紅框提醒你了還算錯！看清楚怎麼算吧：」',
     clearLine: '「不錯嘛！基本功很紮實，下一關的限時可會少 1 秒喔！」',
@@ -309,6 +313,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(2),
     stageMechanicLabel: '14 秒計時 · 小數與單位試煉',
     catchphrase: '歡迎來到第 2 關，每題限時 14 秒。小數與單位概念都出在考卷裡了，要是失敗會有小小懲罰喔！',
+    spankedTaunt: '哼哼，還記得上次在圖書館被翹起小屁股受罰的畫面嗎？才剛消紅又來挑戰，勇氣很可愛呢～',
+    ultimateSpankedTaunt: '天哪，你就是那位在圖書館被終極打屁股 8 下的挑戰者吧？隔著內褲害羞發抖的模樣，助教記在筆記本裡了喔！',
     punishLine: '「這麼基礎的步驟也算錯啦？兩顆愛心用完，小屁股就得在圖書館翹起來接受羞羞的小懲罰囉！」',
     trapMockLine: '助教推了推筆記本調侃道：「這題難度明明超親民，紅框警告都亮起來了你還是粗心！來對照正解吧：」',
     clearLine: '「滿分精神可嘉！接下來就交給下一位老師出題考驗你了。」',
@@ -323,6 +329,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(3),
     stageMechanicLabel: '13 秒計時 · 分數與單位換算',
     catchphrase: '第 3 關每題 13 秒，考題包含分數與單位換算，萬一答錯失敗會有小小懲罰喔，記得看仔細♪',
+    spankedTaunt: '哎呀～小屁股上次才被老師隔著內褲輕拍過呢，臉紅的樣子真令人難忘，今天還要再來重溫嗎♪',
+    ultimateSpankedTaunt: '呵呵，在教職員辦公室領過終極打屁股的你，一走進門是不是還覺得小屁股隱隱發燙呀？老師隨時準備好了喔♪',
     punishLine: '「哎呀，怎麼算到一半就失誤了呢？啪～老師會慢悠悠地隔著內褲輕拍你的小屁股，讓你害羞到記進心裡喔。」',
     trapMockLine: '橘老師掩嘴輕笑調侃：「這道題其實只是小小陷阱呢，老師都特別畫紅框提醒了怎麼還答錯呀？來看看吧：」',
     clearLine: '「細心度提升很多呢！老師很期待你在後面關卡的表現喔。」',
@@ -337,6 +345,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(4),
     stageMechanicLabel: '12 秒計時 · 幾何與度量實戰',
     catchphrase: '來到第 4 關，每題限時縮短至 12 秒，幾何與單位計算混合登場，粗心失敗可是會有小小懲罰的喔！',
+    spankedTaunt: '上次站在講台上被大家看著打屁股，應該很丟臉吧？既然還敢走回來，就別讓老師失望囉！',
+    ultimateSpankedTaunt: '哦？連講台終極打屁股都親身體驗過了還敢再來？小屁股的手感紀錄還留在老師點名簿上呢！',
     punishLine: '「上課講過的觀念全忘了嗎？不用找藉口，直接上講台對著大家翹好小屁股，讓老師確認手感吧！」',
     trapMockLine: '顧老師敲了敲黑板冷笑：「這麼直覺的題目，紅框提示都亮起來了還算錯？看清楚步驟：」',
     clearLine: '「幾何與邏輯觀念非常清晰！不過後面的時間會越來越緊迫喔。」',
@@ -351,6 +361,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(5),
     stageMechanicLabel: '11 秒快問快答 · 實況演算',
     catchphrase: '第 5 關每題只有 11 秒！實況鏡頭已經對準你囉，小心紅框陷阱題，失敗會有小小懲罰喔～',
+    spankedTaunt: '直播間觀眾都記得你上次被打屁股臉紅的剪輯呢！今天還要再貢獻一段新精華給大家看嗎～',
+    ultimateSpankedTaunt: '各位觀眾快看～上次在實況裡慘吃終極打屁股 8 下的挑戰者又回來送鏡頭啦！小屁股準備好上鏡了嗎？',
     punishLine: '「哈哈哈～時間到又算錯了對吧！啪～當著實況觀眾隔著內褲拍打小屁股的手感真讚，臉紅的樣子全拍進去囉！」',
     trapMockLine: '神崎澪對著麥克風大笑調侃：「明明是考驗細心度的小陷阱題，加了紅框反而被嚇到算錯啦！先看看正確算式吧：」',
     clearLine: '「哇這波心算手速太強了吧！不愧能撐過 11 秒快問快答！」',
@@ -365,6 +377,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(6),
     stageMechanicLabel: '10 秒實況考驗 · 臨場心算',
     catchphrase: '進入第 6 關，每題只剩黃金 10 秒！全國轉播正在進行，一旦失誤失敗會有小小懲罰喔！',
+    spankedTaunt: '先前您在演播廳公開被打屁股的畫面，收視率可是相當亮眼喔。這次想好要怎麼保護小屁股了嗎？',
+    ultimateSpankedTaunt: '插播快報！曾在本台公開領受終極打屁股懲罰的選手再次登場囉～這次可別讓全國觀眾再笑一次呢！',
     punishLine: '「即時快報！挑戰者在直播中失手落敗，現場立刻公開執行小屁股特別懲罰，連內褲都藏不住囉！」',
     trapMockLine: '主播對著鏡頭微笑調侃：「這題明明只是常見的小陷阱，畫了紅框提醒竟然還是失守了呢，讓大家看看怎麼算：」',
     clearLine: '「臨場心算比我的提詞機還要穩定！準備迎接更緊湊的考驗吧！」',
@@ -379,6 +393,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(7),
     stageMechanicLabel: '9 秒高壓考堂 · 邏輯應用',
     catchphrase: '第 7 關每題僅剩 9 秒，節奏更加緊湊。要是猶豫太久或誤踩紅框題導致失敗會有小小懲罰喔♪',
+    spankedTaunt: '呵呵，小屁股上次才剛在頂樓講堂被打過呢，看你紅著臉站在門口的模樣，真是惹人憐愛又好笑♪',
+    ultimateSpankedTaunt: '唉呀～被本小姐終極打屁股 8 下還不夠羞恥，居然又自己送上門來了嗎？今天的手掌可不會比較輕喔♪',
     punishLine: '「在 9 秒高壓下還是露出破綻了呢？乖乖站好，啪～讓本小姐細細確認一下你小屁股的手感吧♪」',
     trapMockLine: '白鳥老師搖著扇子輕笑：「這道題其實藏著很單純的小技巧，加上紅色警示也能看漏眼，真是令人失望呢。聽好正解：」',
     clearLine: '「你的實力確實配得上頂樓講堂，下一個 8 秒極限關卡就在前方。」',
@@ -393,6 +409,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(8),
     stageMechanicLabel: '8 秒極限啟動 · 榮耀殿堂試煉',
     catchphrase: '第 8 關起進入每題極限 8 秒！只有保持冷靜才能過關，失敗會有小小懲罰喔！',
+    spankedTaunt: '曾在本宮面前趴下被打屁股的挑戰者呀，竟然還敢抬頭再戰？希望這次小屁股能爭氣點囉！',
+    ultimateSpankedTaunt: '哼哼，那場令全殿堂難忘的終極打屁股懲罰，你還記著嗎？再次踏入此地，可是要冒著重演羞辱的風險呢！',
     punishLine: '「在 8 秒數學殿堂倒下了嗎？在眾人面前乖乖趴好，連同內褲與小屁股一起接受這份羞恥的懲罰吧！」',
     trapMockLine: '女王在王座上俯視並嘲弄道：「這道小陷阱或基礎觀念題都畫上紅框警訊了，你竟然還答錯？這點考驗都看不破嗎：」',
     clearLine: '「真是出色⋯⋯竟能通過 8 秒極限考驗，但真正的星象與實驗室試煉才剛開始！」',
@@ -407,6 +425,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(9),
     stageMechanicLabel: '維持 8 秒極限 · 星象深度算術',
     catchphrase: '第 9 關維持 8 秒極限時限，可別輕敵被簡單題騙到囉，如果失敗會有小小懲罰喔～♪',
+    spankedTaunt: '星星跟我說，你上次在觀測台被打紅的小屁股才剛消下去呢～今天要不要再來占卜一次會不會臉紅呀？♪',
+    ultimateSpankedTaunt: '哇喔，星圖裡特別標記著你被終極打屁股 8 下的紀錄喔！露娜老師都忍不住期待這次你會不會又害羞到求饒呢♪',
     punishLine: '「星象早就算出你這題會算錯了♪ 乖乖趴在觀測台上，啪～讓露娜老師輕輕拍紅你的小屁股吧！」',
     trapMockLine: '露娜指著星盤咯咯笑著調侃：「明明是考驗反應的小小陷阱題，配個紅框警告就讓你慌成這樣呀？看清楚算式吧：」',
     clearLine: '「在繁星般的試煉題海中依然游刃有餘⋯⋯接下來去實驗室見麗奈老師吧！」',
@@ -421,6 +441,8 @@ export const BOSS_PROFILES: BossProfile[] = [
     questionTimeMs: getStageQuestionTimeMs(10),
     stageMechanicLabel: '維持 8 秒極限 · 精密極限測試',
     catchphrase: '歡迎來到第 10 關！計時維持 8 秒，全力測試你的極限穩定度，失敗會有小小懲罰喔！',
+    spankedTaunt: '報告顯示你上次在實驗室被打屁股的羞紅反應相當明顯喔。今天再回來接受複檢，沒問題吧？',
+    ultimateSpankedTaunt: '珍貴的終極打屁股實驗數據就記錄在這裡呢！你可是 8 掌全收的受試者，還敢再挑戰一次嗎？',
     punishLine: '「實驗數據證實抗壓度不足喔！啪～就在實驗室記錄一下你隔著內褲臉紅發燙的小屁股手感吧！」',
     trapMockLine: '麗奈推了推護目鏡調侃：「對照組測試結果出爐：這道紅框提示的小陷阱題竟然真的踩雷了呢！來確認一下算式：」',
     clearLine: '「驚人的演算精準度⋯⋯你有資格挑戰最後的「隨機鏡像終極試煉」！」',
@@ -436,11 +458,41 @@ export const BOSS_PROFILES: BossProfile[] = [
     stageMechanicLabel: '維持 8 秒極限 · 隨機老師監考',
     isRandomMirrorStage: true,
     catchphrase: '踏入第 11 關鏡像考場，每場將隨機召喚前十位老師之一親自出題！失敗同樣會有小小懲罰喔！',
+    spankedTaunt: '鏡像記錄著你曾在這裡被打過屁股的窘樣呢～今天會由哪位老師再次拍響你的小屁股呢？',
+    ultimateSpankedTaunt: '鏡面裡至今還映照著你在終極秘境連吃 8 掌終極打屁股的模樣呢！還敢再推開這扇門嗎？',
     punishLine: '「鏡像考官的突襲測驗宣告失敗！無論面對哪位老師，算錯題目都要害羞地把小屁股交出來受罰囉！」',
     trapMockLine: '鏡像老師笑著調侃：「在終極秘境裡連這道紅框提醒的考題也失手啦？趕緊看清楚正確解法吧：」',
     clearLine: '「不可思議的數學王者！你已經制霸全 11 關與隨機鏡像終極考場！」',
   },
 ];
+
+export function getBossLobbyTaunt(
+  boss: BossProfile,
+  stats?: BossRecordStats,
+  defaultCatchphrase?: string,
+): { text: string; variant: 'DEFAULT' | 'SPANKED' | 'ULTIMATE'; badgeLabel: string | null } {
+  const spankedCount = Math.max(0, stats?.spankedByBoss ?? 0);
+  const ultimateCount = Math.max(0, stats?.ultimateSpankedByBoss ?? 0);
+  if (ultimateCount > 0 && boss.ultimateSpankedTaunt) {
+    return {
+      text: boss.ultimateSpankedTaunt,
+      variant: 'ULTIMATE',
+      badgeLabel: `曾被終極打屁股 ${ultimateCount} 次`,
+    };
+  }
+  if (spankedCount > 0 && boss.spankedTaunt) {
+    return {
+      text: boss.spankedTaunt,
+      variant: 'SPANKED',
+      badgeLabel: `曾被打屁股 ${spankedCount} 次`,
+    };
+  }
+  return {
+    text: defaultCatchphrase || boss.catchphrase,
+    variant: 'DEFAULT',
+    badgeLabel: null,
+  };
+}
 
 export const GALLERY_BOSS_PROFILES: BossProfile[] = BOSS_PROFILES.filter(
   (b) => !b.isRandomMirrorStage,

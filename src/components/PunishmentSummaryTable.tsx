@@ -1,16 +1,25 @@
 import React from 'react';
 import { BOSS_PROFILES, type BossRecordStats } from '../shared/gameData';
 
+interface AccountFallbackTotals {
+  totalWins: number;
+  totalLosses: number;
+  totalSpankedByBoss: number;
+  totalUltimateSpankedByBoss: number;
+}
+
 interface PunishmentSummaryTableProps {
   bossStats: Record<string, BossRecordStats>;
   allDefeatedCount: number;
+  accountTotals?: AccountFallbackTotals;
 }
 
 export const PunishmentSummaryTable: React.FC<PunishmentSummaryTableProps> = ({
   bossStats,
   allDefeatedCount,
+  accountTotals,
 }) => {
-  const totals = BOSS_PROFILES.reduce(
+  const detailTotals = BOSS_PROFILES.reduce(
     (acc, boss) => {
       const s = bossStats[boss.id];
       if (!s) return acc;
@@ -24,6 +33,23 @@ export const PunishmentSummaryTable: React.FC<PunishmentSummaryTableProps> = ({
     },
     { wins: 0, losses: 0, normalPunished: 0, ultimatePunished: 0, totalPunished: 0 },
   );
+
+  const hasDetail = detailTotals.wins + detailTotals.losses > 0;
+  const fallbackWins = Math.max(0, Number(accountTotals?.totalWins ?? 0) || 0);
+  const fallbackLosses = Math.max(0, Number(accountTotals?.totalLosses ?? 0) || 0);
+  const fallbackTotalPunished = Math.max(0, Number(accountTotals?.totalSpankedByBoss ?? 0) || 0);
+  const fallbackUltimatePunished = Math.max(0, Number(accountTotals?.totalUltimateSpankedByBoss ?? 0) || 0);
+  const useFallback = !hasDetail && fallbackWins + fallbackLosses > 0;
+
+  const totals = useFallback
+    ? {
+        wins: fallbackWins,
+        losses: fallbackLosses,
+        normalPunished: Math.max(0, fallbackTotalPunished - fallbackUltimatePunished),
+        ultimatePunished: fallbackUltimatePunished,
+        totalPunished: fallbackTotalPunished,
+      }
+    : detailTotals;
 
   const totalMatches = totals.wins + totals.losses;
   const winRate = totalMatches > 0 ? Math.round((totals.wins / totalMatches) * 100) : 0;

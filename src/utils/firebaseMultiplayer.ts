@@ -132,10 +132,28 @@ export function getMultiplayerSessionUid(): string {
   return generated;
 }
 
+export function normalizeAccountKey(rawAccountName: string): string {
+  const clean = rawAccountName.trim().toLowerCase();
+  if (!clean) return '';
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i * 31;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `acct_${part1}${part2}`;
+}
+
 export type PresenceStatus = 'LOBBY' | 'MATCHING' | 'IN_MATCH';
 
 export interface MultiplayerPresence {
   uid: string;
+  accountKey?: string;
   displayName: string;
   protagonistId: string;
   status: PresenceStatus;
@@ -148,6 +166,7 @@ export type RoomPhase =
   | 'QUESTION'
   | 'REVEAL'
   | 'PUNISHMENT'
+  | 'LINEUP_PUNISH'
   | 'SUMMARY';
 
 export type MatchEndReason =
@@ -206,6 +225,8 @@ export interface MultiplayerRoom {
   roundNumber: number;
   hostUid: string;
   guestUid: string;
+  hostAccountKey: string;
+  guestAccountKey: string;
   host: MultiplayerPlayerSlot;
   guest: MultiplayerPlayerSlot;
   questionIds: string[];
@@ -219,6 +240,10 @@ export interface MultiplayerRoom {
   settlement: MultiplayerSettlement;
   punishHits: number;
   punishLog: string[];
+  loserAllDefeated: boolean;
+  lineupHits: number;
+  lineupMessage: string;
+  rematchRoomCode: string;
   createdAtMs?: number;
 }
 
@@ -323,20 +348,45 @@ function generateRoomCode(): string {
   return out;
 }
 
+export async function cleanupDuplicateAccountPresence(
+  currentUid: string,
+  accountKey: string,
+): Promise<void> {
+  if (!accountKey) return;
+  try {
+    const q = query(
+      collection(db, 'mp_presence'),
+      where('accountKey', '==', accountKey),
+      limit(10),
+    );
+    const snap = await getDocs(q);
+    for (const docSnap of snap.docs) {
+      if (docSnap.id !== currentUid) {
+        await deleteDoc(docSnap.ref).catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore stale duplicate cleanup failures
+  }
+}
+
 export async function upsertPresence(
   uid: string,
   displayName: string,
   protagonistId: string,
   status: PresenceStatus,
+  accountKey?: string,
 ): Promise<void> {
   const path = `mp_presence/${uid}`;
   const ref = doc(db, 'mp_presence', uid);
   const safeName = displayName.trim().slice(0, 32) || '數學挑戰者';
+  const safeAccountKey = (accountKey ?? '').trim().slice(0, 48);
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
         uid,
+        accountKey: safeAccountKey,
         displayName: safeName,
         protagonistId,
         status,
@@ -345,6 +395,7 @@ export async function upsertPresence(
       });
     } else {
       await updateDoc(ref, {
+        accountKey: safeAccountKey,
         displayName: safeName,
         protagonistId,
         status,
@@ -376,14 +427,15 @@ export function subscribeOnlinePresence(
     q,
     (snapshot) => {
       const now = Date.now();
-      const rows: MultiplayerPresence[] = [];
+      const rawRows: MultiplayerPresence[] = [];
       snapshot.forEach((docSnap) => {
         const d = docSnap.data();
         const updatedMs =
           typeof d.updatedAt?.toMillis === 'function' ? d.updatedAt.toMillis() : now;
         if (now - updatedMs <= 120_000) {
-          rows.push({
+          rawRows.push({
             uid: String(d.uid ?? docSnap.id),
+            accountKey: typeof d.accountKey === 'string' ? d.accountKey : '',
             displayName: String(d.displayName ?? '玩家'),
             protagonistId: String(d.protagonistId ?? 'protag_1'),
             status: (d.status as PresenceStatus) ?? 'LOBBY',
@@ -391,8 +443,21 @@ export function subscribeOnlinePresence(
           });
         }
       });
-      rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-      onUpdate(rows);
+      // Keep only the newest session per account (or normalized displayName fallback)
+      rawRows.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      const seenKeys = new Set<string>();
+      const deduped: MultiplayerPresence[] = [];
+      for (const row of rawRows) {
+        const dedupKey = row.accountKey
+          ? `k:${row.accountKey}`
+          : `n:${row.displayName.trim().toLowerCase()}`;
+        if (seenKeys.has(dedupKey)) {
+          continue;
+        }
+        seenKeys.add(dedupKey);
+        deduped.push(row);
+      }
+      onUpdate(deduped);
     },
     (error) => {
       handleFirestoreError(error, OperationType.LIST, 'mp_presence');
@@ -548,6 +613,7 @@ export function subscribeRoom(
 
 export async function createMatchRoom(params: {
   hostUid: string;
+  hostAccountKey?: string;
   hostName: string;
   hostSocialHandle?: string;
   hostProtagonistId: string;
@@ -574,6 +640,8 @@ export async function createMatchRoom(params: {
     roundNumber: params.roundNumber ?? 1,
     hostUid: params.hostUid,
     guestUid: '',
+    hostAccountKey: (params.hostAccountKey ?? '').trim().slice(0, 48),
+    guestAccountKey: '',
     host: createActiveSlot(
       params.hostName,
       params.hostProtagonistId,
@@ -592,6 +660,10 @@ export async function createMatchRoom(params: {
     settlement: createEmptySettlement(),
     punishHits: 0,
     punishLog: [],
+    loserAllDefeated: false,
+    lineupHits: 0,
+    lineupMessage: '',
+    rematchRoomCode: '',
   };
 
   try {
@@ -609,6 +681,7 @@ export async function createMatchRoom(params: {
 export async function joinMatchRoom(params: {
   roomCode: string;
   guestUid: string;
+  guestAccountKey?: string;
   guestName: string;
   guestSocialHandle?: string;
   guestProtagonistId: string;
@@ -635,8 +708,10 @@ export async function joinMatchRoom(params: {
         room.baseQuestionTimeMs,
         params.guestSocialHandle,
       );
+      const safeGuestKey = (params.guestAccountKey ?? '').trim().slice(0, 48);
       tx.update(ref, {
         guestUid: params.guestUid,
+        guestAccountKey: safeGuestKey,
         guest: guestSlot,
         phase: 'COUNTDOWN',
         updatedAt: serverTimestamp(),
@@ -644,6 +719,7 @@ export async function joinMatchRoom(params: {
       return {
         ...room,
         guestUid: params.guestUid,
+        guestAccountKey: safeGuestKey,
         guest: guestSlot,
         phase: 'COUNTDOWN',
       };
@@ -658,6 +734,7 @@ export async function joinMatchRoom(params: {
 
 export async function quickMatchOrCreateRoom(params: {
   uid: string;
+  accountKey?: string;
   displayName: string;
   socialHandle?: string;
   protagonistId: string;
@@ -694,6 +771,7 @@ export async function quickMatchOrCreateRoom(params: {
           const joined = await joinMatchRoom({
             roomCode: candidate.code,
             guestUid: params.uid,
+            guestAccountKey: params.accountKey,
             guestName: params.displayName,
             guestSocialHandle: params.socialHandle,
             guestProtagonistId: params.protagonistId,
@@ -710,6 +788,7 @@ export async function quickMatchOrCreateRoom(params: {
 
   const created = await createMatchRoom({
     hostUid: params.uid,
+    hostAccountKey: params.accountKey,
     hostName: params.displayName,
     hostSocialHandle: params.socialHandle,
     hostProtagonistId: params.protagonistId,
@@ -1234,7 +1313,30 @@ export async function deliverMultiplayerPunishStrike(
   }
 }
 
-export async function completeMultiplayerPunishment(roomCode: string): Promise<void> {
+export async function markRoomLoserAllDefeated(roomCode: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'PUNISHMENT' || room.loserAllDefeated) return;
+      tx.update(ref, {
+        loserAllDefeated: true,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch {
+    // Non-fatal if already transitioned
+  }
+}
+
+export async function completeMultiplayerPunishment(
+  roomCode: string,
+  forceLineupPunish = false,
+): Promise<void> {
   const code = roomCode.trim().toUpperCase();
   const ref = doc(db, 'mp_rooms', code);
 
@@ -1246,13 +1348,100 @@ export async function completeMultiplayerPunishment(roomCode: string): Promise<v
       if (room.phase !== 'PUNISHMENT') return;
       if (room.punishHits < room.settlement.targetPunishHits) return;
 
+      const shouldEnterLineup = Boolean(room.loserAllDefeated || forceLineupPunish);
+      if (shouldEnterLineup) {
+        tx.update(ref, {
+          phase: 'LINEUP_PUNISH',
+          loserAllDefeated: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(ref, {
+          phase: 'SUMMARY',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function deliverLineupPunishStrike(
+  roomCode: string,
+  message: string,
+): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+  const safeMsg = message.trim().slice(0, 120);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'LINEUP_PUNISH') return;
+      if (room.lineupHits >= 6) return;
+
       tx.update(ref, {
-        phase: 'SUMMARY',
+        lineupHits: room.lineupHits + 1,
+        lineupMessage: safeMsg || room.lineupMessage || '',
         updatedAt: serverTimestamp(),
       });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function completeLineupPunishment(
+  roomCode: string,
+  finalMessage: string,
+): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+  const safeMsg = finalMessage.trim().slice(0, 120);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'LINEUP_PUNISH') return;
+
+      tx.update(ref, {
+        phase: 'SUMMARY',
+        lineupHits: Math.max(room.lineupHits, 6),
+        lineupMessage: safeMsg || room.lineupMessage || '全部主角排隊打屁股完畢囉！',
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
+export async function setRematchRoomCode(
+  oldRoomCode: string,
+  newRoomCode: string,
+): Promise<void> {
+  const oldCode = oldRoomCode.trim().toUpperCase();
+  const newCode = newRoomCode.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4,8}$/.test(newCode)) return;
+  const ref = doc(db, 'mp_rooms', oldCode);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'SUMMARY' || room.rematchRoomCode) return;
+      tx.update(ref, {
+        rematchRoomCode: newCode,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch {
+    // Non-fatal if opponent already linked a rematch room
   }
 }
 
@@ -1625,3 +1814,264 @@ export async function markDirectMessagesRead(msgIds: string[]): Promise<void> {
     }),
   );
 }
+
+// =========================================================
+// HEAD-TO-HEAD HISTORY & LINEUP PUNISHMENT RECORD WALL
+// =========================================================
+
+export interface HeadToHeadRecord {
+  id: string;
+  pairKey: string;
+  accountA: string;
+  accountB: string;
+  winnerAccount: string;
+  loserAccount: string;
+  isTie: boolean;
+  isLineupPunish: boolean;
+  roomCode: string;
+  createdAtMs: number;
+}
+
+export type HeadToHeadLastOutcome =
+  | 'NONE'
+  | 'WIN'
+  | 'LOSS'
+  | 'TIE'
+  | 'SENT_TO_LINEUP'
+  | 'PUT_IN_LINEUP';
+
+export interface HeadToHeadSummary {
+  totalMatches: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  lastOutcome: HeadToHeadLastOutcome;
+  lastPlayedAtMs: number;
+}
+
+export function buildPairKey(accountKeyA: string, accountKeyB: string): string {
+  const sorted = [accountKeyA, accountKeyB].sort();
+  return `${sorted[0]}__${sorted[1]}`.slice(0, 100);
+}
+
+export async function recordHeadToHeadResult(params: {
+  roomCode: string;
+  accountA: string;
+  accountB: string;
+  winnerAccount: string;
+  loserAccount: string;
+  isTie: boolean;
+  isLineupPunish: boolean;
+}): Promise<void> {
+  if (!params.accountA || !params.accountB || params.accountA === params.accountB) {
+    return;
+  }
+  const code = params.roomCode.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4,8}$/.test(code)) return;
+  const docId = params.isLineupPunish ? `${code}_L` : code;
+  const ref = doc(db, 'mp_h2h', docId);
+  const [sortedA, sortedB] = [params.accountA, params.accountB].sort();
+  const pairKey = `${sortedA}__${sortedB}`.slice(0, 100);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) return;
+      tx.set(ref, {
+        id: docId,
+        pairKey,
+        accountA: sortedA,
+        accountB: sortedB,
+        winnerAccount: params.isTie ? '' : params.winnerAccount,
+        loserAccount: params.isTie ? '' : params.loserAccount,
+        isTie: Boolean(params.isTie),
+        isLineupPunish: Boolean(params.isLineupPunish),
+        roomCode: code,
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch {
+    // Non-fatal if duplicate or network issue
+  }
+}
+
+export async function fetchHeadToHeadSummary(
+  myAccountKey: string,
+  oppAccountKey: string,
+): Promise<HeadToHeadSummary> {
+  const empty: HeadToHeadSummary = {
+    totalMatches: 0,
+    wins: 0,
+    losses: 0,
+    ties: 0,
+    lastOutcome: 'NONE',
+    lastPlayedAtMs: 0,
+  };
+  if (!myAccountKey || !oppAccountKey || myAccountKey === oppAccountKey) {
+    return empty;
+  }
+  const pairKey = buildPairKey(myAccountKey, oppAccountKey);
+  try {
+    const q = query(
+      collection(db, 'mp_h2h'),
+      where('pairKey', '==', pairKey),
+      limit(60),
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return empty;
+
+    // Deduplicate rooms where both base and _L docs may exist, preferring the _L (lineup) doc
+    const byRoom = new Map<string, HeadToHeadRecord>();
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      const rec: HeadToHeadRecord = {
+        id: String(d.id ?? docSnap.id),
+        pairKey: String(d.pairKey ?? ''),
+        accountA: String(d.accountA ?? ''),
+        accountB: String(d.accountB ?? ''),
+        winnerAccount: String(d.winnerAccount ?? ''),
+        loserAccount: String(d.loserAccount ?? ''),
+        isTie: Boolean(d.isTie),
+        isLineupPunish: Boolean(d.isLineupPunish),
+        roomCode: String(d.roomCode ?? ''),
+        createdAtMs: typeof d.createdAt?.toMillis === 'function' ? d.createdAt.toMillis() : 0,
+      };
+      const prev = byRoom.get(rec.roomCode);
+      if (!prev || (rec.isLineupPunish && !prev.isLineupPunish)) {
+        byRoom.set(rec.roomCode, rec);
+      }
+    });
+
+    const records = Array.from(byRoom.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+    let wins = 0;
+    let losses = 0;
+    let ties = 0;
+    for (const r of records) {
+      if (r.isTie) ties += 1;
+      else if (r.winnerAccount === myAccountKey) wins += 1;
+      else if (r.loserAccount === myAccountKey) losses += 1;
+    }
+
+    const latest = records[0];
+    let lastOutcome: HeadToHeadLastOutcome = 'NONE';
+    if (latest) {
+      if (latest.isTie) {
+        lastOutcome = 'TIE';
+      } else if (latest.winnerAccount === myAccountKey) {
+        lastOutcome = latest.isLineupPunish ? 'SENT_TO_LINEUP' : 'WIN';
+      } else {
+        lastOutcome = latest.isLineupPunish ? 'PUT_IN_LINEUP' : 'LOSS';
+      }
+    }
+
+    return {
+      totalMatches: records.length,
+      wins,
+      losses,
+      ties,
+      lastOutcome,
+      lastPlayedAtMs: latest?.createdAtMs ?? 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export interface LineupWallEntry {
+  id: string;
+  targetAccountKey: string;
+  fromAccountKey: string;
+  fromName: string;
+  fromProtagonistId: string;
+  message: string;
+  roomCode: string;
+  createdAtMs: number;
+}
+
+export async function recordLineupWallEntry(params: {
+  roomCode: string;
+  targetAccountKey: string;
+  fromAccountKey: string;
+  fromName: string;
+  fromProtagonistId: string;
+  message: string;
+}): Promise<LineupWallEntry | null> {
+  if (!params.targetAccountKey || !params.fromAccountKey) return null;
+  const code = params.roomCode.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4,8}$/.test(code)) return null;
+  const entryId = `wall_${code}`;
+  const ref = doc(db, 'mp_wall', entryId);
+  const safeName = params.fromName.trim().slice(0, 32) || '對手玩家';
+  const safeProtagId = params.fromProtagonistId.trim().slice(0, 32) || 'protag_1';
+  const safeMsg = params.message.trim().slice(0, 120) || '全部排隊打屁股完畢，下次再來挑戰吧！';
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) return;
+      tx.set(ref, {
+        id: entryId,
+        targetAccountKey: params.targetAccountKey,
+        fromAccountKey: params.fromAccountKey,
+        fromName: safeName,
+        fromProtagonistId: safeProtagId,
+        message: safeMsg,
+        roomCode: code,
+        createdAt: serverTimestamp(),
+      });
+    });
+    return {
+      id: entryId,
+      targetAccountKey: params.targetAccountKey,
+      fromAccountKey: params.fromAccountKey,
+      fromName: safeName,
+      fromProtagonistId: safeProtagId,
+      message: safeMsg,
+      roomCode: code,
+      createdAtMs: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeLineupWall(
+  targetAccountKey: string,
+  onUpdate: (entries: LineupWallEntry[]) => void,
+): Unsubscribe {
+  if (!targetAccountKey) {
+    onUpdate([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'mp_wall'),
+    where('targetAccountKey', '==', targetAccountKey),
+    limit(40),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows: LineupWallEntry[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        rows.push({
+          id: String(d.id ?? docSnap.id),
+          targetAccountKey: String(d.targetAccountKey ?? ''),
+          fromAccountKey: String(d.fromAccountKey ?? ''),
+          fromName: String(d.fromName ?? '對手玩家'),
+          fromProtagonistId: String(d.fromProtagonistId ?? 'protag_1'),
+          message: String(d.message ?? ''),
+          roomCode: String(d.roomCode ?? ''),
+          createdAtMs:
+            typeof d.createdAt?.toMillis === 'function' ? d.createdAt.toMillis() : Date.now(),
+        });
+      });
+      rows.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onUpdate(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'mp_wall');
+    },
+  );
+}
+

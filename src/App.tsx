@@ -22,6 +22,7 @@ import {
   createShuffledQuestionDeck,
   createTimeSeededRng,
   formatQuestionExplanation,
+  getBossLobbyTaunt,
   getProtagonistAbility,
   getProtagonistLobbyMonologue,
   getProtagonistQuestionDurationMs,
@@ -69,34 +70,51 @@ import { RulesAndHostingGuide } from './components/RulesAndHostingGuide';
 import { PunishmentGallery } from './components/PunishmentGallery';
 import { PunishmentSummaryTable } from './components/PunishmentSummaryTable';
 import { MultiplayerLobbyView } from './components/MultiplayerLobbyView';
+import {
+  LINEUP_PRESET_MESSAGES,
+  MultiplayerLineupPunishView,
+} from './components/MultiplayerLineupPunishView';
 import { PokeDockAndToast, type DmPartnerTarget } from './components/PokeDockAndToast';
 import { StartAuthScreen } from './components/StartAuthScreen';
 import { AdminPortalModal } from './components/AdminPortalModal';
 import { SheetConfirmModal, type SheetConfirmRequest } from './components/SheetConfirmModal';
 import {
   advanceNextOrFinalizeMatch,
+  cleanupDuplicateAccountPresence,
+  completeLineupPunishment,
   completeMultiplayerPunishment,
+  createMatchRoom,
+  deliverLineupPunishStrike,
   deliverMultiplayerPunishStrike,
+  fetchHeadToHeadSummary,
   getMultiplayerSessionUid,
   getSavedWaitingRoomCode,
   joinMatchRoom,
   leaveWaitingRoom,
   markDirectMessagesRead,
+  markRoomLoserAllDefeated,
+  normalizeAccountKey,
+  recordHeadToHeadResult,
+  recordLineupWallEntry,
   removePresence,
   resolveRoundIfDeadlinePassed,
   respondToPokeInvite,
   saveWaitingRoomCode,
   sendDirectMessage,
   sendPokeInvite,
+  setRematchRoomCode,
   startFirstQuestion,
   submitMatchAnswer,
   subscribeDirectMessages,
   subscribeIncomingPokes,
+  subscribeLineupWall,
   subscribeOnlinePresence,
   subscribeRoom,
   triggerPlayerActiveAbility,
   upsertPresence,
   type DirectMessage,
+  type HeadToHeadSummary,
+  type LineupWallEntry,
   type MultiplayerPoke,
   type MultiplayerPresence,
   type MultiplayerRoom,
@@ -449,7 +467,12 @@ export default function App() {
 
   const liveActiveAccount = useMemo<PlayerAccountRecord | null>(() => {
     if (!activeAccount) return null;
+    const hasBossDetails = Object.keys(bossStats).length > 0;
     const agg = computeAggregateStats(bossStats);
+    const keepRemoteTotals =
+      !hasBossDetails &&
+      (activeAccount.totalWins + activeAccount.totalLosses > 0 ||
+        (activeAccount.totalSpankedBoss ?? 0) + (activeAccount.totalSpankedByBoss ?? 0) > 0);
     return {
       ...activeAccount,
       nickname: playerName.trim() || activeAccount.nickname,
@@ -461,13 +484,24 @@ export default function App() {
       bossStats,
       protagonistPunishMap,
       history: history.slice(0, 40),
-      totalWins: agg.totalWins,
-      totalLosses: agg.totalLosses,
-      totalSpankedBoss: agg.totalSpankedBoss,
-      totalSpankedByBoss: agg.totalSpankedByBoss,
-      totalUltimateSpankedBoss: agg.totalUltimateSpankedBoss,
-      totalUltimateSpankedByBoss: agg.totalUltimateSpankedByBoss,
-      highestUnlockedStage,
+      totalWins: keepRemoteTotals ? activeAccount.totalWins : agg.totalWins,
+      totalLosses: keepRemoteTotals ? activeAccount.totalLosses : agg.totalLosses,
+      totalSpankedBoss: keepRemoteTotals
+        ? activeAccount.totalSpankedBoss
+        : agg.totalSpankedBoss,
+      totalSpankedByBoss: keepRemoteTotals
+        ? activeAccount.totalSpankedByBoss
+        : agg.totalSpankedByBoss,
+      totalUltimateSpankedBoss: keepRemoteTotals
+        ? (activeAccount.totalUltimateSpankedBoss ?? 0)
+        : agg.totalUltimateSpankedBoss,
+      totalUltimateSpankedByBoss: keepRemoteTotals
+        ? (activeAccount.totalUltimateSpankedByBoss ?? 0)
+        : agg.totalUltimateSpankedByBoss,
+      highestUnlockedStage: Math.max(
+        highestUnlockedStage,
+        keepRemoteTotals ? activeAccount.highestUnlockedStage || 1 : 1,
+      ),
     };
   }, [
     activeAccount,
@@ -603,20 +637,34 @@ export default function App() {
       saveLocalAccounts(next);
       return next;
     });
+    const immediate = forceImmediateSyncRef.current;
+    forceImmediateSyncRef.current = false;
+
     let matchTimer: ReturnType<typeof setTimeout> | undefined;
-    const timer = setTimeout(() => {
+    const runRemoteSync = () => {
       void syncPlayerToRemoteSheet(updatedRecord);
       const latestMatch = updatedRecord.history[0];
       if (latestMatch) {
         const sig = `${latestMatch.id}::${latestMatch.tauntComment}`;
         if (sig !== lastSyncedMatchSigRef.current) {
           lastSyncedMatchSigRef.current = sig;
-          matchTimer = setTimeout(() => {
+          if (immediate) {
             void syncMatchLogToRemoteSheet(updatedRecord, latestMatch);
-          }, 250);
+          } else {
+            matchTimer = setTimeout(() => {
+              void syncMatchLogToRemoteSheet(updatedRecord, latestMatch);
+            }, 250);
+          }
         }
       }
-    }, 500);
+    };
+
+    if (immediate) {
+      runRemoteSync();
+      return;
+    }
+
+    const timer = setTimeout(runRemoteSync, 500);
     return () => {
       clearTimeout(timer);
       if (matchTimer) clearTimeout(matchTimer);
@@ -632,6 +680,10 @@ export default function App() {
 
   // Multiplayer room & session state
   const mpSessionUid = useMemo(() => getMultiplayerSessionUid(), []);
+  const myAccountKey = useMemo(
+    () => normalizeAccountKey(activeAccount?.username ?? ''),
+    [activeAccount?.username],
+  );
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
   const [mpRoom, setMpRoom] = useState<MultiplayerRoom | null>(null);
   const [mpEliminatedIndices, setMpEliminatedIndices] = useState<number[]>([]);
@@ -641,9 +693,14 @@ export default function App() {
     index: number;
   } | null>(null);
   const [mpActionError, setMpActionError] = useState<string | null>(null);
+  const [mpHeadToHead, setMpHeadToHead] = useState<HeadToHeadSummary | null>(null);
+  const [mpRematchBusy, setMpRematchBusy] = useState<boolean>(false);
+  const [lineupWallEntries, setLineupWallEntries] = useState<LineupWallEntry[]>([]);
   const mpWrongReviewsRef = useRef<MissedQuestionReview[]>([]);
   const mpRecordedWrongKeysRef = useRef<Set<string>>(new Set());
   const mpRecordedRoomRef = useRef<string | null>(null);
+  const mpRecordedLossRoomRef = useRef<string | null>(null);
+  const mpRecordedH2hRoomRef = useRef<string | null>(null);
   const mpRecordedPunishSyncRef = useRef<string | null>(null);
   const mpQuestionAnchorRef = useRef<{ sig: string; startedAtMs: number } | null>(null);
   const mpPunishAnchorRef = useRef<{
@@ -652,9 +709,18 @@ export default function App() {
     activityAtMs: number;
     autoTakeover: boolean;
   } | null>(null);
+  const mpLineupAnchorRef = useRef<{
+    roomCode: string;
+    lastHits: number;
+    activityAtMs: number;
+    autoTakeover: boolean;
+  } | null>(null);
   const mpLastTimeoutAttemptRef = useRef<number>(0);
   const mpLastResolveAttemptRef = useRef<number>(0);
   const mpPrevPhaseRef = useRef<string | null>(null);
+  const liveActiveAccountRef = useRef<PlayerAccountRecord | null>(null);
+  liveActiveAccountRef.current = liveActiveAccount;
+  const forceImmediateSyncRef = useRef<boolean>(false);
 
   // Global online presence, poke invitations & 3-hour direct messages
   const [globalOnlinePlayers, setGlobalOnlinePlayers] = useState<MultiplayerPresence[]>([]);
@@ -692,7 +758,8 @@ export default function App() {
   const isArenaQuestionActive =
     mathMatch?.phase === 'QUESTION' ||
     mpRoom?.phase === 'QUESTION' ||
-    mpRoom?.phase === 'PUNISHMENT';
+    mpRoom?.phase === 'PUNISHMENT' ||
+    mpRoom?.phase === 'LINEUP_PUNISH';
   useEffect(() => {
     if (!isArenaQuestionActive) return;
     setNowMs(Date.now());
@@ -724,6 +791,31 @@ export default function App() {
       nowMs - mpPunishAnchorRef.current.activityAtMs >= MP_PUNISH_IDLE_TIMEOUT_MS
     ) {
       mpPunishAnchorRef.current.autoTakeover = true;
+    }
+  }
+
+  const MP_LINEUP_IDLE_TIMEOUT_MS = 25_000;
+  if (!mpRoom || mpRoom.phase !== 'LINEUP_PUNISH') {
+    mpLineupAnchorRef.current = null;
+  } else {
+    if (!mpLineupAnchorRef.current || mpLineupAnchorRef.current.roomCode !== mpRoom.code) {
+      mpLineupAnchorRef.current = {
+        roomCode: mpRoom.code,
+        lastHits: mpRoom.lineupHits,
+        activityAtMs: Date.now(),
+        autoTakeover: false,
+      };
+    } else if (mpLineupAnchorRef.current.lastHits !== mpRoom.lineupHits) {
+      mpLineupAnchorRef.current.lastHits = mpRoom.lineupHits;
+      if (!mpLineupAnchorRef.current.autoTakeover) {
+        mpLineupAnchorRef.current.activityAtMs = Date.now();
+      }
+    }
+    if (
+      !mpLineupAnchorRef.current.autoTakeover &&
+      nowMs - mpLineupAnchorRef.current.activityAtMs >= MP_LINEUP_IDLE_TIMEOUT_MS
+    ) {
+      mpLineupAnchorRef.current.autoTakeover = true;
     }
   }
 
@@ -788,7 +880,11 @@ export default function App() {
       void removePresence(mpSessionUid);
     };
     window.addEventListener('beforeunload', onUnload);
-    return () => window.removeEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+    };
   }, [mpSessionUid]);
 
   const isActivelyPlaying =
@@ -806,6 +902,12 @@ export default function App() {
         ? 'IN_MATCH'
         : 'LOBBY';
 
+  // Clean up any stale presence doc created by the same account in a closed previous tab
+  useEffect(() => {
+    if (!isLoggedIn || !myAccountKey) return;
+    void cleanupDuplicateAccountPresence(mpSessionUid, myAccountKey);
+  }, [isLoggedIn, mpSessionUid, myAccountKey]);
+
   // Global presence heartbeat & online player list subscription (available across home & multiplayer lobbies)
   useEffect(() => {
     if (!isLoggedIn) {
@@ -818,6 +920,7 @@ export default function App() {
       playerName,
       selectedProtagonistId,
       globalPresenceStatus,
+      myAccountKey,
     ).catch(() => {});
     const heartbeat = window.setInterval(() => {
       void upsertPresence(
@@ -825,20 +928,34 @@ export default function App() {
         playerName,
         selectedProtagonistId,
         globalPresenceStatus,
+        myAccountKey,
       ).catch(() => {});
     }, 20_000);
     return () => window.clearInterval(heartbeat);
-  }, [isLoggedIn, mpSessionUid, playerName, selectedProtagonistId, globalPresenceStatus]);
+  }, [
+    isLoggedIn,
+    mpSessionUid,
+    myAccountKey,
+    playerName,
+    selectedProtagonistId,
+    globalPresenceStatus,
+  ]);
 
   useEffect(() => {
     if (!isLoggedIn) {
       setIncomingPokes([]);
       setDirectMessages([]);
+      setLineupWallEntries([]);
       setOpenDmRequest(null);
       seenDmIdsRef.current.clear();
       dmInitialLoadRef.current = true;
       return;
     }
+    const unsubWall = myAccountKey
+      ? subscribeLineupWall(myAccountKey, (entries) => {
+          setLineupWallEntries(entries);
+        })
+      : () => {};
     const unsubPresence = subscribeOnlinePresence((players) => {
       setGlobalOnlinePlayers(players);
       setGlobalPresenceLoaded(true);
@@ -881,12 +998,13 @@ export default function App() {
       setPokeNowMs(Date.now());
     }, 1000);
     return () => {
+      unsubWall();
       unsubPresence();
       unsubPokes();
       unsubDms();
       window.clearInterval(tickId);
     };
-  }, [isLoggedIn, mpSessionUid]);
+  }, [isLoggedIn, mpSessionUid, myAccountKey]);
 
   useEffect(() => {
     setMpEliminatedIndices([]);
@@ -985,6 +1103,7 @@ export default function App() {
       });
 
       const failedReviews = wrongReviews.length > 0 ? wrongReviews : [missedReview];
+      forceImmediateSyncRef.current = true;
       appendHistoryRecord({
         id: recId,
         timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
@@ -1310,9 +1429,23 @@ export default function App() {
       mpPrevPhaseRef.current = mpRoom.phase;
     }
 
-    // Synchronize protagonist defeat status back to Home & Multiplayer Lobby immediately upon losing
+    // Fetch head-to-head account history when entering COUNTDOWN
+    if (mpRoom.phase === 'COUNTDOWN' && isParticipant && myAccountKey) {
+      const oppKey = isHost ? mpRoom.guestAccountKey : mpRoom.hostAccountKey;
+      if (oppKey && oppKey !== myAccountKey) {
+        void fetchHeadToHeadSummary(myAccountKey, oppKey).then((summary) => {
+          setMpHeadToHead(summary);
+        });
+      } else {
+        setMpHeadToHead(null);
+      }
+    }
+
+    // Synchronize protagonist defeat status AND immediately write loss record + flush Google Sheet when entering PUNISHMENT
     if (
-      (mpRoom.phase === 'PUNISHMENT' || mpRoom.phase === 'SUMMARY') &&
+      (mpRoom.phase === 'PUNISHMENT' ||
+        mpRoom.phase === 'LINEUP_PUNISH' ||
+        mpRoom.phase === 'SUMMARY') &&
       isParticipant &&
       mpRoom.loserUid === mpSessionUid &&
       mpRoom.endReason === 'HEARTS_DEPLETED' &&
@@ -1339,15 +1472,74 @@ export default function App() {
           });
           if (!wasAllDefeated && isNowAllDefeated) {
             setAllDefeatedCount((c) => c + 1);
+            if (mpRoom.phase === 'PUNISHMENT') {
+              void markRoomLoserAllDefeated(mpRoom.code);
+            }
           }
           return nextMap;
+        });
+      }
+
+      // Immediately log & sync the loss to Google Sheets BEFORE punishment ends so exiting early still updates Sheets
+      if (mpRoom.phase === 'PUNISHMENT' && mpRecordedLossRoomRef.current !== mpRoom.code) {
+        mpRecordedLossRoomRef.current = mpRoom.code;
+        const recId = `mp_${mpRoom.code}`;
+        mpRecordedRoomRef.current = `${mpRoom.code}_LOSS_LOGGED`;
+        forceImmediateSyncRef.current = true;
+        appendHistoryRecord({
+          id: recId,
+          timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+          recordedAt: new Date().toLocaleString('zh-TW', { hour12: false }),
+          mode: '真人連線',
+          opponentName: `${oppSlot.name}（連線對手）`,
+          result: 'LOSS',
+          bankruptPunished: true,
+          isUltimatePunishment: Boolean(mpRoom.settlement.isUltimateDefeat),
+          heartsRemaining: mySlot.hearts,
+          correctCount: mySlot.correctCount,
+          cashAfter: mySlot.hearts,
+          tauntComment: `不敵對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題），已進入打屁股懲罰！`,
+          failedQuestions: formatFailedQuestionsSummary(mpWrongReviewsRef.current),
         });
       }
     }
 
     if (mpRoom.phase === 'SUMMARY' && isParticipant) {
+      // Save head-to-head account record once (host writes base doc; lineup completion writes _L doc)
+      if (
+        mpRecordedH2hRoomRef.current !== mpRoom.code &&
+        mpRoom.hostAccountKey &&
+        mpRoom.guestAccountKey &&
+        mpRoom.hostAccountKey !== mpRoom.guestAccountKey
+      ) {
+        mpRecordedH2hRoomRef.current = mpRoom.code;
+        const isTie = mpRoom.endReason === 'COMPLETED_TIE';
+        const winnerKey = isTie
+          ? ''
+          : mpRoom.winnerUid === mpRoom.hostUid
+            ? mpRoom.hostAccountKey
+            : mpRoom.guestAccountKey;
+        const loserKey = isTie
+          ? ''
+          : mpRoom.loserUid === mpRoom.hostUid
+            ? mpRoom.hostAccountKey
+            : mpRoom.guestAccountKey;
+        if (isHost || mpRoom.loserAllDefeated) {
+          void recordHeadToHeadResult({
+            roomCode: mpRoom.code,
+            accountA: mpRoom.hostAccountKey,
+            accountB: mpRoom.guestAccountKey,
+            winnerAccount: winnerKey,
+            loserAccount: loserKey,
+            isTie,
+            isLineupPunish: Boolean(mpRoom.loserAllDefeated),
+          });
+        }
+      }
+
       const sig = `${mpRoom.code}_SUM`;
       if (mpRecordedRoomRef.current !== sig) {
+        const alreadyLoggedOnPunish = mpRecordedRoomRef.current === `${mpRoom.code}_LOSS_LOGGED`;
         mpRecordedRoomRef.current = sig;
         const isTie = mpRoom.endReason === 'COMPLETED_TIE';
         const isWin = !isTie && mpRoom.winnerUid === mpSessionUid;
@@ -1356,32 +1548,56 @@ export default function App() {
           (outcome === 'LOSS' || outcome === 'WIN') &&
           mpRoom.endReason === 'HEARTS_DEPLETED' &&
           mpRoom.settlement.targetPunishHits > 0;
+        const lastTaunt = mpRoom.punishLog[mpRoom.punishLog.length - 1];
+        const lineupSuffix = mpRoom.loserAllDefeated
+          ? `｜排隊打屁股留言：${mpRoom.lineupMessage || '已完成排隊打屁股'}`
+          : '';
+        const comment =
+          outcome === 'TIE'
+            ? `10 題作答完畢，雙方同答對 ${mySlot.correctCount} 題平手！`
+            : outcome === 'WIN'
+              ? `擊敗對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題）${lineupSuffix}`
+              : `不敵對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題）${
+                  lastTaunt ? `｜對手嘲諷：${lastTaunt}` : ''
+                }${lineupSuffix}`;
 
-        appendHistoryRecord({
-          id: `mp_${mpRoom.code}_${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
-          recordedAt: new Date().toLocaleString('zh-TW', { hour12: false }),
-          mode: '真人連線',
-          opponentName: `${oppSlot.name}（連線對手）`,
-          result: outcome,
-          bankruptPunished: punished,
-          isUltimatePunishment: punished && mpRoom.settlement.isUltimateDefeat,
-          heartsRemaining: mySlot.hearts,
-          correctCount: mySlot.correctCount,
-          cashAfter: mySlot.hearts,
-          tauntComment:
-            outcome === 'TIE'
-              ? `10 題作答完畢，雙方同答對 ${mySlot.correctCount} 題平手！`
-              : outcome === 'WIN'
-                ? `擊敗對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題）`
-                : `不敵對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題）`,
-          failedQuestions: formatFailedQuestionsSummary(mpWrongReviewsRef.current),
-        });
+        if (alreadyLoggedOnPunish && outcome === 'LOSS') {
+          const recId = `mp_${mpRoom.code}`;
+          forceImmediateSyncRef.current = true;
+          setHistory((prev) =>
+            prev.map((item) =>
+              item.id === recId
+                ? {
+                    ...item,
+                    tauntComment: comment,
+                    failedQuestions: formatFailedQuestionsSummary(mpWrongReviewsRef.current),
+                  }
+                : item,
+            ),
+          );
+        } else {
+          if (outcome === 'LOSS') forceImmediateSyncRef.current = true;
+          appendHistoryRecord({
+            id: `mp_${mpRoom.code}`,
+            timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+            recordedAt: new Date().toLocaleString('zh-TW', { hour12: false }),
+            mode: '真人連線',
+            opponentName: `${oppSlot.name}（連線對手）`,
+            result: outcome,
+            bankruptPunished: punished,
+            isUltimatePunishment: punished && mpRoom.settlement.isUltimateDefeat,
+            heartsRemaining: mySlot.hearts,
+            correctCount: mySlot.correctCount,
+            cashAfter: mySlot.hearts,
+            tauntComment: comment,
+            failedQuestions: formatFailedQuestionsSummary(mpWrongReviewsRef.current),
+          });
+        }
       }
     }
-  }, [mpRoom, mpSessionUid, appendHistoryRecord]);
+  }, [mpRoom, mpSessionUid, myAccountKey, appendHistoryRecord]);
 
-  // Dedicated COUNTDOWN -> QUESTION transition (primitive deps immune to serverTimestamp double-snapshots)
+  // Dedicated COUNTDOWN -> QUESTION transition (extended ~4.8s so players can view H2H record & previous result)
   useEffect(() => {
     if (!mpRoom || mpRoom.phase !== 'COUNTDOWN') return;
     const isParticipant = mpRoom.hostUid === mpSessionUid || mpRoom.guestUid === mpSessionUid;
@@ -1392,10 +1608,10 @@ export default function App() {
       void startFirstQuestion(code).catch((err) => {
         console.error('startFirstQuestion failed:', err);
       });
-    }, 1500);
+    }, 4800);
     const retryId = window.setInterval(() => {
       void startFirstQuestion(code).catch(() => {});
-    }, 2000);
+    }, 2500);
 
     return () => {
       window.clearTimeout(timer);
@@ -1961,6 +2177,7 @@ export default function App() {
       void joinMatchRoom({
         roomCode: poke.roomCode,
         guestUid: mpSessionUid,
+        guestAccountKey: myAccountKey,
         guestName: playerName,
         guestSocialHandle: liveActiveAccount?.instagram ?? '',
         guestProtagonistId: selectedProtagonistId,
@@ -1968,12 +2185,15 @@ export default function App() {
         .then((joinedRoom) => {
           soundFX.prime();
           mpRecordedRoomRef.current = null;
+          mpRecordedLossRoomRef.current = null;
+          mpRecordedH2hRoomRef.current = null;
           mpRecordedPunishSyncRef.current = null;
           mpQuestionAnchorRef.current = null;
           mpWrongReviewsRef.current = [];
           setMpWrongReviews([]);
           setMpPendingAnswer(null);
           setMpActionError(null);
+          setMpHeadToHead(null);
           mpRecordedWrongKeysRef.current.clear();
           setMpRoom(joinedRoom);
           setActiveRoomCode(joinedRoom.code);
@@ -2164,7 +2384,82 @@ export default function App() {
               }
             }}
             onBackToLobby={() => {
-              void completeMultiplayerPunishment(mpRoom.code);
+              const shouldLineup = Boolean(mpRoom.loserAllDefeated || (!isWinner && allProtagonistsDefeated));
+              void completeMultiplayerPunishment(mpRoom.code, shouldLineup);
+            }}
+          />
+          {pokeOverlayNode}
+        </div>
+      );
+    }
+
+    if (mpRoom.phase === 'LINEUP_PUNISH') {
+      const isWinner = mpRoom.winnerUid === mpSessionUid;
+      const winnerRole =
+        mpRoom.winnerUid === mpRoom.hostUid
+          ? resolvedProtagonists.find((r) => r.id === mpRoom.host.protagonistId) ??
+            resolvedDefaultProtagonist
+          : resolvedProtagonists.find((r) => r.id === mpRoom.guest.protagonistId) ??
+            resolvedDefaultProtagonist;
+      const winnerSlot = mpRoom.winnerUid === mpRoom.hostUid ? mpRoom.host : mpRoom.guest;
+      const loserSlot = mpRoom.loserUid === mpRoom.hostUid ? mpRoom.host : mpRoom.guest;
+      const winnerKey =
+        mpRoom.winnerUid === mpRoom.hostUid ? mpRoom.hostAccountKey : mpRoom.guestAccountKey;
+      const loserKey =
+        mpRoom.loserUid === mpRoom.hostUid ? mpRoom.hostAccountKey : mpRoom.guestAccountKey;
+      const lineupAnchor = mpLineupAnchorRef.current;
+      const isAutoTakeover = Boolean(lineupAnchor?.autoTakeover);
+      const remainSec = lineupAnchor
+        ? Math.max(
+            0,
+            Math.ceil(
+              (MP_LINEUP_IDLE_TIMEOUT_MS - Math.max(0, nowMs - lineupAnchor.activityAtMs)) / 1000,
+            ),
+          )
+        : 25;
+
+      return (
+        <div className="min-h-screen bg-[#0B1221]">
+          <MultiplayerLineupPunishView
+            isWinner={isWinner}
+            winnerName={winnerSlot.name}
+            winnerAvatar={winnerRole.avatar}
+            winnerAvatarClass={winnerRole.avatarClass}
+            loserName={loserSlot.name}
+            protagonists={resolvedProtagonists}
+            punishMap={!isWinner ? protagonistPunishMap : undefined}
+            syncedHits={mpRoom.lineupHits}
+            syncedMessage={mpRoom.lineupMessage}
+            remainSec={remainSec}
+            isAutoTakeover={isAutoTakeover}
+            onDeliverStrike={(message) => {
+              if (isWinner || isAutoTakeover) {
+                void deliverLineupPunishStrike(mpRoom.code, message);
+              }
+            }}
+            onComplete={(finalMessage) => {
+              const safeMsg =
+                finalMessage.trim() || mpRoom.lineupMessage || LINEUP_PRESET_MESSAGES[0];
+              if (winnerKey && loserKey) {
+                void recordLineupWallEntry({
+                  roomCode: mpRoom.code,
+                  targetAccountKey: loserKey,
+                  fromAccountKey: winnerKey,
+                  fromName: winnerSlot.name,
+                  fromProtagonistId: winnerRole.id,
+                  message: safeMsg,
+                });
+                void recordHeadToHeadResult({
+                  roomCode: mpRoom.code,
+                  accountA: mpRoom.hostAccountKey,
+                  accountB: mpRoom.guestAccountKey,
+                  winnerAccount: winnerKey,
+                  loserAccount: loserKey,
+                  isTie: false,
+                  isLineupPunish: true,
+                });
+              }
+              void completeLineupPunishment(mpRoom.code, safeMsg);
             }}
           />
           {pokeOverlayNode}
@@ -2179,6 +2474,83 @@ export default function App() {
           : mpRoom.winnerUid === mpSessionUid
             ? 'WIN'
             : 'LOSS';
+
+      const resetRoomClientState = () => {
+        mpRecordedRoomRef.current = null;
+        mpRecordedLossRoomRef.current = null;
+        mpRecordedH2hRoomRef.current = null;
+        mpRecordedPunishSyncRef.current = null;
+        mpQuestionAnchorRef.current = null;
+        mpWrongReviewsRef.current = [];
+        setMpWrongReviews([]);
+        setMpPendingAnswer(null);
+        setMpActionError(null);
+        setMpHeadToHead(null);
+        mpRecordedWrongKeysRef.current.clear();
+      };
+
+      const handleRequestRematch = async (protagId: string) => {
+        if (mpRematchBusy || allProtagonistsDefeated) return;
+        setMpRematchBusy(true);
+        try {
+          const oldCode = mpRoom.code;
+          const newRoom = await createMatchRoom({
+            hostUid: mpSessionUid,
+            hostAccountKey: myAccountKey,
+            hostName: playerName,
+            hostSocialHandle: liveActiveAccount?.instagram ?? '',
+            hostProtagonistId: protagId,
+            isPublic: false,
+            preset: {
+              id:
+                mpRoom.baseQuestionTimeMs === 8000
+                  ? 'EXTREME_8S'
+                  : mpRoom.baseQuestionTimeMs === 10000
+                    ? 'FAST_10S'
+                    : 'BASIC_12S',
+              label: `${Math.round(mpRoom.baseQuestionTimeMs / 1000)} 秒一題`,
+              baseQuestionTimeMs: mpRoom.baseQuestionTimeMs,
+              difficultyStage: mpRoom.difficultyStage,
+            },
+            roundNumber: Math.min(999, (mpRoom.roundNumber || 1) + 1),
+          });
+          await setRematchRoomCode(oldCode, newRoom.code);
+          soundFX.prime();
+          resetRoomClientState();
+          setMpRoom(newRoom);
+          setActiveRoomCode(newRoom.code);
+          setActiveTab('MULTIPLAYER');
+        } catch (err) {
+          setMpActionError(err instanceof Error ? err.message : '建立再戰房間失敗');
+        } finally {
+          setMpRematchBusy(false);
+        }
+      };
+
+      const handleJoinRematch = async (targetRoomCode: string, protagId: string) => {
+        if (mpRematchBusy || allProtagonistsDefeated) return;
+        setMpRematchBusy(true);
+        try {
+          const joined = await joinMatchRoom({
+            roomCode: targetRoomCode,
+            guestUid: mpSessionUid,
+            guestAccountKey: myAccountKey,
+            guestName: playerName,
+            guestSocialHandle: liveActiveAccount?.instagram ?? '',
+            guestProtagonistId: protagId,
+          });
+          soundFX.prime();
+          resetRoomClientState();
+          setMpRoom(joined);
+          setActiveRoomCode(joined.code);
+          setActiveTab('MULTIPLAYER');
+        } catch (err) {
+          setMpActionError(err instanceof Error ? err.message : '加入再戰房間失敗');
+        } finally {
+          setMpRematchBusy(false);
+        }
+      };
+
       return (
         <div className="min-h-screen bg-[#0B1221]">
           <MatchSummaryView
@@ -2197,16 +2569,37 @@ export default function App() {
               oppAvatarClass: oppRole.avatarClass,
               oppHearts: oppSlot.hearts,
               oppCorrect: oppSlot.correctCount,
+              lineupMessage: mpRoom.loserAllDefeated ? mpRoom.lineupMessage : undefined,
               wrongReviews: mpWrongReviews,
+              rematchRoomCode: mpRoom.rematchRoomCode || undefined,
+              rematchBusy: mpRematchBusy,
+              protagonistOptions: resolvedProtagonists.map((r) => ({
+                id: r.id,
+                name: r.name,
+                avatar: r.avatar,
+                avatarClass: r.avatarClass,
+              })),
+              selectedProtagonistId,
+              protagonistPunishMap,
+              allProtagonistsDefeated,
+              onSelectProtagonist: (id) => handleSelectProtagonist(id),
+              onRequestRematch: (protagId) => {
+                void handleRequestRematch(protagId);
+              },
+              onJoinRematch: (code, protagId) => {
+                void handleJoinRematch(code, protagId);
+              },
+              onGoToAllDefeated: () => {
+                setActiveRoomCode(null);
+                setMpRoom(null);
+                resetRoomClientState();
+                setShowAllDefeatedScreen(true);
+                setActiveTab('BOSS');
+              },
               onBackToMultiplayerLobby: () => {
                 setActiveRoomCode(null);
                 setMpRoom(null);
-                setMpPendingAnswer(null);
-                setMpActionError(null);
-                mpQuestionAnchorRef.current = null;
-                mpWrongReviewsRef.current = [];
-                setMpWrongReviews([]);
-                mpRecordedWrongKeysRef.current.clear();
+                resetRoomClientState();
                 setActiveTab('MULTIPLAYER');
               },
             }}
@@ -2342,6 +2735,7 @@ export default function App() {
           teacher={placeholderTeacher}
           opponent={arenaOpponent}
           roomCode={mpRoom.code}
+          headToHead={mpHeadToHead}
           onSelectAnswer={(idx) => {
             if (
               mpRoom.phase !== 'QUESTION' ||
@@ -3145,9 +3539,37 @@ export default function App() {
                             {boss.stageMechanicLabel}
                           </div>
                         )}
-                        <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                          「{resolvedTexts.catchphrase}」
-                        </p>
+                        {(() => {
+                          const lobbyTaunt = getBossLobbyTaunt(
+                            boss,
+                            stats,
+                            resolvedTexts.catchphrase,
+                          );
+                          return (
+                            <div
+                              className={`mt-2 rounded-lg border px-2.5 py-2 text-xs leading-relaxed ${
+                                lobbyTaunt.variant === 'ULTIMATE'
+                                  ? 'border-fuchsia-400/50 bg-fuchsia-950/40 text-fuchsia-100'
+                                  : lobbyTaunt.variant === 'SPANKED'
+                                    ? 'border-rose-400/45 bg-rose-950/35 text-rose-100'
+                                    : 'border-slate-700/70 bg-[#0E1629] text-slate-200'
+                              }`}
+                            >
+                              {lobbyTaunt.badgeLabel && (
+                                <div
+                                  className={`mb-1 text-[10px] font-black ${
+                                    lobbyTaunt.variant === 'ULTIMATE'
+                                      ? 'text-fuchsia-300'
+                                      : 'text-rose-300'
+                                  }`}
+                                >
+                                  {boss.name}的嘲諷 · {lobbyTaunt.badgeLabel}
+                                </div>
+                              )}
+                              <p>「{lobbyTaunt.text}」</p>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -3198,6 +3620,7 @@ export default function App() {
         {activeTab === 'MULTIPLAYER' && (
           <MultiplayerLobbyView
             sessionUid={mpSessionUid}
+            accountKey={myAccountKey}
             playerName={playerName}
             playerSocialHandle={liveActiveAccount?.instagram ?? ''}
             selectedProtagonistId={selectedProtagonistId}
@@ -3219,9 +3642,12 @@ export default function App() {
             onRoomJoined={(room) => {
               soundFX.prime();
               mpRecordedRoomRef.current = null;
+              mpRecordedLossRoomRef.current = null;
+              mpRecordedH2hRoomRef.current = null;
               mpRecordedPunishSyncRef.current = null;
               mpQuestionAnchorRef.current = null;
               mpWrongReviewsRef.current = [];
+              setMpHeadToHead(null);
               setMpWrongReviews([]);
               setMpPendingAnswer(null);
               setMpActionError(null);
@@ -3264,89 +3690,168 @@ export default function App() {
         {activeTab === 'RULES' && <RulesAndHostingGuide />}
 
         {activeTab === 'HISTORY' && (
-          <div className="mx-auto max-w-4xl space-y-6 px-4 pt-6">
-            <div className="rounded-2xl border border-slate-700/80 bg-[#162038] p-6">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-                <div className="flex items-center gap-2">
-                  <History className="h-5 w-5 text-amber-400" />
-                  <h2 className="text-xl font-black text-white">數學闖關與懲罰戰績簿</h2>
-                </div>
-                <span className="text-xs text-slate-400 tabular-nums">
-                  共 {history.length} 筆紀錄 · 全員失敗 {allDefeatedCount} 次
-                </span>
-              </div>
+          <div className="mx-auto max-w-6xl px-4 pt-6">
+            <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
+              {/* Left Column: Match History & Summary Table */}
+              <div className="space-y-6 lg:col-span-8">
+                <div className="rounded-2xl border border-slate-700/80 bg-[#162038] p-6">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+                    <div className="flex items-center gap-2">
+                      <History className="h-5 w-5 text-amber-400" />
+                      <h2 className="text-xl font-black text-white">數學闖關與懲罰戰績簿</h2>
+                    </div>
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      共 {history.length} 筆紀錄 · 全員失敗 {allDefeatedCount} 次
+                    </span>
+                  </div>
 
-              {history.length === 0 ? (
-                <div className="py-12 text-center text-sm text-slate-400">
-                  目前還沒有闖關紀錄，快去挑戰第 1 關出題老師吧！
-                </div>
-              ) : (
-                <div className="mt-4 divide-y divide-slate-800">
-                  {history.map((item) => (
-                    <div key={item.id} className="space-y-1.5 py-3.5 text-sm">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-3">
-                          <span className="font-mono-num text-xs text-slate-400">
-                            {item.timestamp}
-                          </span>
-                          <span className="text-xs text-slate-400">{item.mode}</span>
-                          <span className="font-bold text-white">{item.opponentName}</span>
-                          {item.bankruptPunished && (
-                            <span
-                              className={`text-xs font-black ${
-                                item.result === 'WIN'
-                                  ? 'text-emerald-300'
-                                  : item.isUltimatePunishment
-                                    ? 'text-fuchsia-300'
-                                    : 'text-rose-400'
-                              }`}
-                            >
-                              {item.result === 'WIN'
-                                ? '· 懲罰對手'
-                                : item.isUltimatePunishment
-                                  ? '· 終極打屁股'
-                                  : '· 打屁股'}
-                            </span>
+                  {history.length === 0 ? (
+                    <div className="space-y-1.5 py-12 text-center text-sm text-slate-400">
+                      <p>
+                        {(activeAccount.totalWins ?? 0) + (activeAccount.totalLosses ?? 0) > 0
+                          ? '本裝置目前沒有逐場對戰明細（可能因先前登出合併問題或更換裝置），但帳號累計總戰績已保留在下方；已同步過的歷史紀錄仍可在 Google 試算表的「對戰與懲罰紀錄」分頁查看。'
+                          : '目前還沒有闖關紀錄，快去挑戰第 1 關出題老師吧！'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="mt-4 divide-y divide-slate-800">
+                      {history.map((item) => (
+                        <div key={item.id} className="space-y-1.5 py-3.5 text-sm">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span className="font-mono-num text-xs text-slate-400">
+                                {item.timestamp}
+                              </span>
+                              <span className="text-xs text-slate-400">{item.mode}</span>
+                              <span className="font-bold text-white">{item.opponentName}</span>
+                              {item.bankruptPunished && (
+                                <span
+                                  className={`text-xs font-black ${
+                                    item.result === 'WIN'
+                                      ? 'text-emerald-300'
+                                      : item.isUltimatePunishment
+                                        ? 'text-fuchsia-300'
+                                        : 'text-rose-400'
+                                  }`}
+                                >
+                                  {item.result === 'WIN'
+                                    ? '· 懲罰對手'
+                                    : item.isUltimatePunishment
+                                      ? '· 終極打屁股'
+                                      : '· 打屁股'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-4">
+                              <span
+                                className={`font-bold ${
+                                  item.result === 'WIN'
+                                    ? 'text-emerald-400'
+                                    : item.result === 'TIE'
+                                      ? 'text-amber-300'
+                                      : 'text-rose-400'
+                                }`}
+                              >
+                                {item.result === 'WIN'
+                                  ? '通關／獲勝'
+                                  : item.result === 'TIE'
+                                    ? '雙方平手'
+                                    : '挑戰失敗'}
+                              </span>
+                              <span className="font-mono-num text-xs text-rose-300 tabular-nums">
+                                {typeof item.correctCount === 'number'
+                                  ? `答對 ${item.correctCount} 題 · `
+                                  : ''}
+                                剩餘 {item.heartsRemaining ?? item.cashAfter ?? 0} 心
+                              </span>
+                            </div>
+                          </div>
+                          <p className="text-xs text-slate-300">戰況／評語：{item.tauntComment}</p>
+                          {item.failedQuestions && item.failedQuestions !== '全部答對（無錯題）' && (
+                            <p className="text-xs text-rose-300/90">失敗題目：{item.failedQuestions}</p>
                           )}
                         </div>
-                        <div className="flex items-center gap-4">
-                          <span
-                            className={`font-bold ${
-                              item.result === 'WIN'
-                                ? 'text-emerald-400'
-                                : item.result === 'TIE'
-                                  ? 'text-amber-300'
-                                  : 'text-rose-400'
-                            }`}
-                          >
-                            {item.result === 'WIN'
-                              ? '通關／獲勝'
-                              : item.result === 'TIE'
-                                ? '雙方平手'
-                                : '挑戰失敗'}
-                          </span>
-                          <span className="font-mono-num text-xs text-rose-300 tabular-nums">
-                            {typeof item.correctCount === 'number'
-                              ? `答對 ${item.correctCount} 題 · `
-                              : ''}
-                            剩餘 {item.heartsRemaining ?? item.cashAfter ?? 0} 心
-                          </span>
-                        </div>
-                      </div>
-                      <p className="text-xs text-slate-300">戰況／評語：{item.tauntComment}</p>
-                      {item.failedQuestions && item.failedQuestions !== '全部答對（無錯題）' && (
-                        <p className="text-xs text-rose-300/90">失敗題目：{item.failedQuestions}</p>
-                      )}
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
-              )}
-            </div>
 
-            <PunishmentSummaryTable
-              bossStats={bossStats}
-              allDefeatedCount={allDefeatedCount}
-            />
+                <PunishmentSummaryTable
+                  bossStats={bossStats}
+                  allDefeatedCount={allDefeatedCount}
+                  accountTotals={{
+                    totalWins: activeAccount.totalWins ?? 0,
+                    totalLosses: activeAccount.totalLosses ?? 0,
+                    totalSpankedByBoss: activeAccount.totalSpankedByBoss ?? 0,
+                    totalUltimateSpankedByBoss: activeAccount.totalUltimateSpankedByBoss ?? 0,
+                  }}
+                />
+              </div>
+
+              {/* Right Column: Record Wall for Lineup Punishment Entries */}
+              <aside className="rounded-2xl border-2 border-fuchsia-400/45 bg-[#162038] p-5 shadow-xl lg:col-span-4">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <div>
+                    <h3 className="text-base font-black text-fuchsia-200">
+                      排隊打屁股記錄牆
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      記錄你在真人連線中被哪位對手送進排隊打屁股與對方的留言
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-md bg-fuchsia-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-fuchsia-200">
+                    {lineupWallEntries.length} 則
+                  </span>
+                </div>
+
+                {lineupWallEntries.length === 0 ? (
+                  <div className="py-10 text-center text-xs leading-relaxed text-slate-400">
+                    目前這面牆乾乾淨淨的！尚未在真人連線中被對手送進排隊打屁股，繼續保持喔～
+                  </div>
+                ) : (
+                  <div className="mt-4 space-y-3">
+                    {lineupWallEntries.map((entry) => {
+                      const fromProtag =
+                        resolvedProtagonists.find((r) => r.id === entry.fromProtagonistId) ??
+                        resolvedDefaultProtagonist;
+                      const dateStr = new Date(entry.createdAtMs).toLocaleString('zh-TW', {
+                        month: 'numeric',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      });
+                      return (
+                        <div
+                          key={entry.id}
+                          className="rounded-xl border border-fuchsia-400/35 bg-[#0E1629] p-3"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <img
+                              src={fromProtag.avatar}
+                              alt={entry.fromName}
+                              referrerPolicy="no-referrer"
+                              className={`h-10 w-8 shrink-0 rounded-md object-cover ring-1 ring-fuchsia-400/60 ${fromProtag.avatarClass}`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-black text-white">
+                                被「{entry.fromName}」送進排隊打屁股
+                              </div>
+                              <div className="font-mono-num text-[10px] text-slate-400">
+                                {dateStr} · 房號 #{entry.roomCode}
+                              </div>
+                            </div>
+                          </div>
+                          <p className="mt-2 rounded-lg border border-fuchsia-500/25 bg-fuchsia-950/30 px-2.5 py-2 text-xs font-bold leading-relaxed text-fuchsia-100">
+                            「{entry.message}」
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </aside>
+            </div>
           </div>
         )}
       </main>

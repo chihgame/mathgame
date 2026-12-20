@@ -45,6 +45,7 @@ import {
 
 interface MultiplayerLobbyViewProps {
   sessionUid: string;
+  accountKey?: string;
   playerName: string;
   playerSocialHandle?: string;
   selectedProtagonistId: string;
@@ -67,6 +68,7 @@ interface MultiplayerLobbyViewProps {
 
 export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   sessionUid,
+  accountKey = '',
   playerName,
   playerSocialHandle = '',
   selectedProtagonistId,
@@ -103,12 +105,12 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   useEffect(() => {
     if (sharedOnlinePlayers !== undefined) return;
     const status = activeWaitingRoom ? 'MATCHING' : 'LOBBY';
-    void upsertPresence(sessionUid, playerName, selectedProtagonistId, status).catch(() => {});
+    void upsertPresence(sessionUid, playerName, selectedProtagonistId, status, accountKey).catch(() => {});
     const timer = window.setInterval(() => {
-      void upsertPresence(sessionUid, playerName, selectedProtagonistId, status).catch(() => {});
+      void upsertPresence(sessionUid, playerName, selectedProtagonistId, status, accountKey).catch(() => {});
     }, 20_000);
     return () => window.clearInterval(timer);
-  }, [sharedOnlinePlayers, sessionUid, playerName, selectedProtagonistId, activeWaitingRoom]);
+  }, [sharedOnlinePlayers, sessionUid, accountKey, playerName, selectedProtagonistId, activeWaitingRoom]);
 
   useEffect(() => {
     void cleanUpAllTestRooms();
@@ -174,6 +176,7 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
     try {
       const { room } = await quickMatchOrCreateRoom({
         uid: sessionUid,
+        accountKey,
         displayName: playerName,
         socialHandle: playerSocialHandle,
         protagonistId: selectedProtagonistId,
@@ -193,6 +196,7 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
     try {
       const room = await createMatchRoom({
         hostUid: sessionUid,
+        hostAccountKey: accountKey,
         hostName: playerName,
         hostSocialHandle: playerSocialHandle,
         hostProtagonistId: selectedProtagonistId,
@@ -219,6 +223,7 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
       const room = await joinMatchRoom({
         roomCode: code,
         guestUid: sessionUid,
+        guestAccountKey: accountKey,
         guestName: playerName,
         guestSocialHandle: playerSocialHandle,
         guestProtagonistId: selectedProtagonistId,
