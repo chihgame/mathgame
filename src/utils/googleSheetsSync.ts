@@ -1158,11 +1158,51 @@ export function mergePlayerLists(
     const sheetTime = Date.parse(existing.updatedAt || '') || 0;
     const localMatches = local.totalWins + local.totalLosses;
     const sheetMatches = existing.totalWins + existing.totalLosses;
+    const sheetHasDetails =
+      Object.keys(existing.bossStats ?? {}).length > 0 ||
+      Array.isArray(existing.clearedStageIds) ||
+      (existing.history?.length ?? 0) > 0;
+    const localHasDetails =
+      Object.keys(local.bossStats ?? {}).length > 0 ||
+      Array.isArray(local.clearedStageIds) ||
+      (local.history?.length ?? 0) > 0;
+
     if (
       localMatches > sheetMatches ||
-      (localMatches === sheetMatches && localTime > sheetTime)
+      (localMatches === sheetMatches && localTime >= sheetTime)
     ) {
-      map.set(key, { ...local, rowIndex: existing.rowIndex });
+      map.set(key, {
+        ...local,
+        highestUnlockedStage: Math.max(
+          existing.highestUnlockedStage || 1,
+          local.highestUnlockedStage || 1,
+        ),
+        rowIndex: existing.rowIndex,
+      });
+    } else if (!sheetHasDetails && localHasDetails) {
+      // Remote Google Sheet only stores aggregate totals; keep local per-stage progress and history
+      const safeProtagonistId = /^protag_/.test(existing.selectedProtagonistId || '')
+        ? existing.selectedProtagonistId
+        : local.selectedProtagonistId;
+      map.set(key, {
+        ...existing,
+        selectedProtagonistId: safeProtagonistId,
+        clearedStageIds: Array.isArray(local.clearedStageIds)
+          ? local.clearedStageIds
+          : existing.clearedStageIds,
+        bossStats:
+          Object.keys(local.bossStats ?? {}).length > 0
+            ? local.bossStats
+            : existing.bossStats,
+        protagonistPunishMap:
+          local.protagonistPunishMap ?? existing.protagonistPunishMap,
+        history: (local.history?.length ?? 0) > 0 ? local.history : existing.history,
+        highestUnlockedStage: Math.max(
+          existing.highestUnlockedStage || 1,
+          local.highestUnlockedStage || 1,
+        ),
+        rowIndex: existing.rowIndex,
+      });
     }
   }
   return Array.from(map.values());

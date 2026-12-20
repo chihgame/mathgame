@@ -177,6 +177,82 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Ephemeral 1-on-1 private message between players retained for 3 hours (zero PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 17,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "fromProtagonistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "toUid": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "toName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "threadId",
+        "fromUid",
+        "fromName",
+        "fromProtagonistId",
+        "toUid",
+        "toName",
+        "text",
+        "isRead",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -195,6 +271,10 @@
     "/mp_pokes/{pokeId}": {
       "schema": { "$ref": "#/entities/MultiplayerPoke" },
       "description": "Real-time online player poke battle invitations."
+    },
+    "/mp_direct_messages/{msgId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Real-time 1-on-1 private chat messages retained for 3 hours."
     }
   }
 }

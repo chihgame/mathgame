@@ -343,5 +343,70 @@ service cloud.firestore {
 
       allow delete: if isValidPokeId(pokeId);
     }
+
+    function isValidDmId(id) {
+      return id is string && id.size() >= 12 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidThreadId(id) {
+      return id is string && id.size() >= 17 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidDm(data, msgId) {
+      return data.keys().hasAll([
+          'id', 'threadId', 'fromUid', 'fromName', 'fromProtagonistId',
+          'toUid', 'toName', 'text', 'isRead', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'threadId', 'fromUid', 'fromName', 'fromProtagonistId',
+          'toUid', 'toName', 'text', 'isRead', 'createdAt', 'updatedAt'
+        ])
+        && data.id == msgId
+        && isValidDmId(data.id)
+        && isValidThreadId(data.threadId)
+        && isValidId(data.fromUid)
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 32
+        && isValidProtagonistId(data.fromProtagonistId)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 32
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 200
+        && data.isRead is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 5: Ephemeral 1-on-1 private chat messages (3-hour retention, zero PII)
+    match /mp_direct_messages/{msgId} {
+      allow get: if isValidDmId(msgId);
+      allow list: if isValidThreadId(existing().threadId)
+        && isValidId(existing().fromUid)
+        && isValidId(existing().toUid);
+
+      allow create: if isValidDmId(msgId)
+        && isValidDm(incoming(), msgId)
+        && incoming().isRead == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidDmId(msgId)
+        && isValidDm(incoming(), msgId)
+        && incoming().id == existing().id
+        && incoming().threadId == existing().threadId
+        && incoming().fromUid == existing().fromUid
+        && incoming().fromName == existing().fromName
+        && incoming().fromProtagonistId == existing().fromProtagonistId
+        && incoming().toUid == existing().toUid
+        && incoming().toName == existing().toName
+        && incoming().text == existing().text
+        && incoming().createdAt == existing().createdAt
+        && existing().isRead == false
+        && incoming().isRead == true
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']);
+
+      allow delete: if isValidDmId(msgId)
+        && request.time > existing().createdAt + duration.value(3, 'h');
+    }
   }
 }

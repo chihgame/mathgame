@@ -5,6 +5,7 @@ import {
   Globe,
   Hand,
   Lock,
+  MessageCircle,
   Play,
   Plus,
   Sparkles,
@@ -58,6 +59,7 @@ interface MultiplayerLobbyViewProps {
   pokedCooldownMap?: Record<string, number>;
   pokeNowMs?: number;
   onPokePlayer?: (target: MultiplayerPresence) => void;
+  onMessagePlayer?: (target: MultiplayerPresence) => void;
   onRoomJoined: (room: MultiplayerRoom) => void;
   onRoomCancelled: () => void;
   onBackToSolo: () => void;
@@ -79,6 +81,7 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
   pokedCooldownMap = {},
   pokeNowMs,
   onPokePlayer,
+  onMessagePlayer,
   onRoomJoined,
   onRoomCancelled,
   onBackToSolo,
@@ -713,16 +716,31 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                             {role?.name ?? '主角'} · {statusLabel}
                           </span>
                         </div>
-                        {!isSelf && onPokePlayer ? (
-                          <button
-                            type="button"
-                            disabled={onCooldown}
-                            onClick={() => onPokePlayer(p)}
-                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-300"
-                          >
-                            <Hand className="h-3 w-3" />
-                            <span>{onCooldown ? '已戳' : '戳一下'}</span>
-                          </button>
+                        {!isSelf && (onPokePlayer || onMessagePlayer) ? (
+                          <div className="flex shrink-0 items-center gap-1">
+                            {onMessagePlayer && (
+                              <button
+                                type="button"
+                                onClick={() => onMessagePlayer(p)}
+                                aria-label={`私訊「${p.displayName}」`}
+                                title={`私訊「${p.displayName}」（對話保留 3 小時）`}
+                                className="inline-flex items-center justify-center rounded-lg border border-sky-400/50 bg-sky-500/15 p-1 text-sky-300 transition-colors hover:bg-sky-500/25"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {onPokePlayer && (
+                              <button
+                                type="button"
+                                disabled={onCooldown}
+                                onClick={() => onPokePlayer(p)}
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-black text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-300"
+                              >
+                                <Hand className="h-3 w-3" />
+                                <span>{onCooldown ? '已戳' : '戳一下'}</span>
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <span className="shrink-0 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-300">
                             {statusLabel}

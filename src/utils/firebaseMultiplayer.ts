@@ -15,6 +15,8 @@ import {
   setDoc,
   updateDoc,
   where,
+  type DocumentData,
+  type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -1435,3 +1437,191 @@ export async function respondToPokeInvite(
   }
 }
 
+export const DM_RETENTION_MS = 3 * 60 * 60 * 1000;
+const DM_CLEANUP_BUFFER_MS = 30_000;
+export const DM_MAX_TEXT_LEN = 200;
+
+export interface DirectMessage {
+  id: string;
+  threadId: string;
+  fromUid: string;
+  fromName: string;
+  fromProtagonistId: string;
+  toUid: string;
+  toName: string;
+  text: string;
+  isRead: boolean;
+  createdAtMs: number;
+}
+
+export function buildDmThreadId(uidA: string, uidB: string): string {
+  const safeA = uidA.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
+  const safeB = uidB.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
+  const pair = safeA <= safeB ? [safeA, safeB] : [safeB, safeA];
+  return `${pair[0]}__${pair[1]}`.slice(0, 128);
+}
+
+function buildDmDocId(): string {
+  const ts = Date.now().toString(36);
+  const rand =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : `${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`;
+  return `dm_${ts}_${rand}`.slice(0, 128);
+}
+
+export async function sendDirectMessage(params: {
+  fromUid: string;
+  fromName: string;
+  fromProtagonistId: string;
+  toUid: string;
+  toName: string;
+  text: string;
+}): Promise<void> {
+  const cleanText = params.text.trim().slice(0, DM_MAX_TEXT_LEN);
+  if (
+    !cleanText ||
+    !params.fromUid ||
+    !params.toUid ||
+    params.fromUid === params.toUid
+  ) {
+    return;
+  }
+
+  const msgId = buildDmDocId();
+  const threadId = buildDmThreadId(params.fromUid, params.toUid);
+  const safeFromName = params.fromName.trim().slice(0, 32) || '挑戰玩家';
+  const safeToName = params.toName.trim().slice(0, 32) || '在線玩家';
+  const safeProtagId =
+    params.fromProtagonistId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'protag_1';
+
+  try {
+    await setDoc(doc(db, 'mp_direct_messages', msgId), {
+      id: msgId,
+      threadId,
+      fromUid: params.fromUid,
+      fromName: safeFromName,
+      fromProtagonistId: safeProtagId,
+      toUid: params.toUid,
+      toName: safeToName,
+      text: cleanText,
+      isRead: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `mp_direct_messages/${msgId}`);
+  }
+}
+
+export function subscribeDirectMessages(
+  myUid: string,
+  onUpdate: (messages: DirectMessage[]) => void,
+): Unsubscribe {
+  const incomingMap = new Map<string, DirectMessage>();
+  const outgoingMap = new Map<string, DirectMessage>();
+  const cleanedExpiredIds = new Set<string>();
+
+  const emitMerged = () => {
+    const now = Date.now();
+    const merged = new Map<string, DirectMessage>();
+    for (const msg of incomingMap.values()) {
+      if (now - msg.createdAtMs <= DM_RETENTION_MS) {
+        merged.set(msg.id, msg);
+      }
+    }
+    for (const msg of outgoingMap.values()) {
+      if (now - msg.createdAtMs <= DM_RETENTION_MS) {
+        merged.set(msg.id, msg);
+      }
+    }
+    const list = Array.from(merged.values()).sort(
+      (a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id),
+    );
+    onUpdate(list);
+  };
+
+  const processSnapshot = (
+    targetMap: Map<string, DirectMessage>,
+    snapshot: QuerySnapshot<DocumentData, DocumentData>,
+  ) => {
+    const now = Date.now();
+    targetMap.clear();
+    snapshot.forEach((docSnap) => {
+      const d = docSnap.data();
+      const createdAtMs =
+        typeof d.createdAt?.toMillis === 'function' ? d.createdAt.toMillis() : now;
+      const ageMs = now - createdAtMs;
+      if (ageMs > DM_RETENTION_MS) {
+        if (ageMs > DM_RETENTION_MS + DM_CLEANUP_BUFFER_MS && !cleanedExpiredIds.has(docSnap.id)) {
+          cleanedExpiredIds.add(docSnap.id);
+          void deleteDoc(docSnap.ref).catch(() => {});
+        }
+        return;
+      }
+      const msg: DirectMessage = {
+        id: String(d.id ?? docSnap.id),
+        threadId: String(d.threadId ?? ''),
+        fromUid: String(d.fromUid ?? ''),
+        fromName: String(d.fromName ?? '玩家'),
+        fromProtagonistId: String(d.fromProtagonistId ?? 'protag_1'),
+        toUid: String(d.toUid ?? ''),
+        toName: String(d.toName ?? '玩家'),
+        text: String(d.text ?? ''),
+        isRead: Boolean(d.isRead),
+        createdAtMs,
+      };
+      targetMap.set(msg.id, msg);
+    });
+    emitMerged();
+  };
+
+  const incomingQuery = query(
+    collection(db, 'mp_direct_messages'),
+    where('toUid', '==', myUid),
+    limit(60),
+  );
+  const outgoingQuery = query(
+    collection(db, 'mp_direct_messages'),
+    where('fromUid', '==', myUid),
+    limit(60),
+  );
+
+  const unsubIn = onSnapshot(
+    incomingQuery,
+    (snap) => processSnapshot(incomingMap, snap),
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'mp_direct_messages');
+    },
+  );
+  const unsubOut = onSnapshot(
+    outgoingQuery,
+    (snap) => processSnapshot(outgoingMap, snap),
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'mp_direct_messages');
+    },
+  );
+
+  return () => {
+    unsubIn();
+    unsubOut();
+  };
+}
+
+export async function markDirectMessagesRead(msgIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(msgIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  await Promise.all(
+    uniqueIds.map(async (msgId) => {
+      try {
+        await updateDoc(doc(db, 'mp_direct_messages', msgId), {
+          isRead: true,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore if message was already marked read or expired/removed
+      }
+    }),
+  );
+}

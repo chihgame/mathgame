@@ -69,7 +69,7 @@ import { RulesAndHostingGuide } from './components/RulesAndHostingGuide';
 import { PunishmentGallery } from './components/PunishmentGallery';
 import { PunishmentSummaryTable } from './components/PunishmentSummaryTable';
 import { MultiplayerLobbyView } from './components/MultiplayerLobbyView';
-import { PokeDockAndToast } from './components/PokeDockAndToast';
+import { PokeDockAndToast, type DmPartnerTarget } from './components/PokeDockAndToast';
 import { StartAuthScreen } from './components/StartAuthScreen';
 import { AdminPortalModal } from './components/AdminPortalModal';
 import { SheetConfirmModal, type SheetConfirmRequest } from './components/SheetConfirmModal';
@@ -81,18 +81,22 @@ import {
   getSavedWaitingRoomCode,
   joinMatchRoom,
   leaveWaitingRoom,
+  markDirectMessagesRead,
   removePresence,
   resolveRoundIfDeadlinePassed,
   respondToPokeInvite,
   saveWaitingRoomCode,
+  sendDirectMessage,
   sendPokeInvite,
   startFirstQuestion,
   submitMatchAnswer,
+  subscribeDirectMessages,
   subscribeIncomingPokes,
   subscribeOnlinePresence,
   subscribeRoom,
   triggerPlayerActiveAbility,
   upsertPresence,
+  type DirectMessage,
   type MultiplayerPoke,
   type MultiplayerPresence,
   type MultiplayerRoom,
@@ -223,10 +227,20 @@ function loadSavedQuestionDeckState(): SavedQuestionDeckState {
 
 function deriveInitialClearedStageIds(account: PlayerAccountRecord | null): string[] {
   if (!account) return [];
+  const fromStats = BOSS_PROFILES.filter((b) => (account.bossStats?.[b.id]?.wins ?? 0) > 0).map(
+    (b) => b.id,
+  );
   if (Array.isArray(account.clearedStageIds)) {
     return account.clearedStageIds;
   }
-  return BOSS_PROFILES.filter((b) => (account.bossStats?.[b.id]?.wins ?? 0) > 0).map((b) => b.id);
+  if (fromStats.length > 0) {
+    return fromStats;
+  }
+  const highestStage = Math.max(1, Number(account.highestUnlockedStage ?? 1) || 1);
+  if (highestStage > 1) {
+    return BOSS_PROFILES.filter((b) => b.stageNumber < highestStage).map((b) => b.id);
+  }
+  return [];
 }
 
 function deriveLastDefeatingBossId(
@@ -642,13 +656,20 @@ export default function App() {
   const mpLastResolveAttemptRef = useRef<number>(0);
   const mpPrevPhaseRef = useRef<string | null>(null);
 
-  // Global online presence & poke invitations
+  // Global online presence, poke invitations & 3-hour direct messages
   const [globalOnlinePlayers, setGlobalOnlinePlayers] = useState<MultiplayerPresence[]>([]);
   const [globalPresenceLoaded, setGlobalPresenceLoaded] = useState<boolean>(false);
   const [incomingPokes, setIncomingPokes] = useState<MultiplayerPoke[]>([]);
+  const [directMessages, setDirectMessages] = useState<DirectMessage[]>([]);
+  const [openDmRequest, setOpenDmRequest] = useState<{
+    partner: DmPartnerTarget;
+    nonce: number;
+  } | null>(null);
   const [pokedCooldownMap, setPokedCooldownMap] = useState<Record<string, number>>({});
   const [pokeNowMs, setPokeNowMs] = useState<number>(() => Date.now());
   const seenPokeSigRef = useRef<Set<string>>(new Set());
+  const seenDmIdsRef = useRef<Set<string>>(new Set());
+  const dmInitialLoadRef = useRef<boolean>(true);
 
   const mpQuestionAnchorSig =
     mpRoom && mpRoom.phase === 'QUESTION'
@@ -812,6 +833,10 @@ export default function App() {
   useEffect(() => {
     if (!isLoggedIn) {
       setIncomingPokes([]);
+      setDirectMessages([]);
+      setOpenDmRequest(null);
+      seenDmIdsRef.current.clear();
+      dmInitialLoadRef.current = true;
       return;
     }
     const unsubPresence = subscribeOnlinePresence((players) => {
@@ -830,12 +855,35 @@ export default function App() {
         }
       }
     });
+    const unsubDms = subscribeDirectMessages(mpSessionUid, (messages) => {
+      setDirectMessages(messages);
+      if (dmInitialLoadRef.current) {
+        for (const m of messages) {
+          seenDmIdsRef.current.add(m.id);
+        }
+        dmInitialLoadRef.current = false;
+        return;
+      }
+      let hasNewIncoming = false;
+      for (const m of messages) {
+        if (!seenDmIdsRef.current.has(m.id)) {
+          seenDmIdsRef.current.add(m.id);
+          if (m.toUid === mpSessionUid && !m.isRead) {
+            hasNewIncoming = true;
+          }
+        }
+      }
+      if (hasNewIncoming && !isActivelyPlayingRef.current) {
+        soundFX.playLockIn();
+      }
+    });
     const tickId = window.setInterval(() => {
       setPokeNowMs(Date.now());
     }, 1000);
     return () => {
       unsubPresence();
       unsubPokes();
+      unsubDms();
       window.clearInterval(tickId);
     };
   }, [isLoggedIn, mpSessionUid]);
@@ -1816,6 +1864,13 @@ export default function App() {
         ...liveActiveAccount,
         updatedAt: new Date().toISOString(),
       };
+      setLocalAccounts((prev) => {
+        const next = prev.map((acc) =>
+          acc.username.toLowerCase() === flushRecord.username.toLowerCase() ? flushRecord : acc,
+        );
+        saveLocalAccounts(next);
+        return next;
+      });
       void syncPlayerToRemoteSheet(flushRecord);
       const latestMatch = flushRecord.history[0];
       if (latestMatch) {
@@ -1841,6 +1896,8 @@ export default function App() {
     clearMatchTimers();
     setMathMatch(null);
     setShowAllDefeatedScreen(false);
+    setDirectMessages([]);
+    setOpenDmRequest(null);
     void removePresence(mpSessionUid);
     setActiveAccount(null);
   }, [liveActiveAccount, clearMatchTimers, mpSessionUid]);
@@ -1936,18 +1993,54 @@ export default function App() {
     void respondToPokeInvite(poke.id, 'DISMISSED').catch(() => {});
   };
 
+  const handleSendDirectMessage = async (target: DmPartnerTarget, text: string) => {
+    await sendDirectMessage({
+      fromUid: mpSessionUid,
+      fromName: playerName,
+      fromProtagonistId: selectedProtagonistId,
+      toUid: target.uid,
+      toName: target.displayName,
+      text,
+    });
+  };
+
+  const handleMarkDirectMessagesRead = (msgIds: string[]) => {
+    if (msgIds.length === 0) return;
+    const idSet = new Set(msgIds);
+    setDirectMessages((prev) =>
+      prev.map((m) => (idSet.has(m.id) ? { ...m, isRead: true } : m)),
+    );
+    void markDirectMessagesRead(msgIds);
+  };
+
+  const handleOpenDmWithPlayer = (target: MultiplayerPresence) => {
+    if (!target.uid || target.uid === mpSessionUid) return;
+    setOpenDmRequest({
+      partner: {
+        uid: target.uid,
+        displayName: target.displayName,
+        protagonistId: target.protagonistId,
+      },
+      nonce: Date.now() + Math.floor(Math.random() * 1000),
+    });
+  };
+
   const pokeOverlayNode = (
     <PokeDockAndToast
       sessionUid={mpSessionUid}
       onlinePlayers={globalOnlinePlayers}
       incomingPokes={incomingPokes}
+      directMessages={directMessages}
       pokedCooldownMap={pokedCooldownMap}
       nowMs={pokeNowMs}
       isActivelyPlaying={isActivelyPlaying}
       assetOverrides={assetOverrides}
+      openDmRequest={openDmRequest}
       onPokePlayer={handlePokeOnlinePlayer}
       onAcceptPoke={handleAcceptPokeInvite}
       onDismissPoke={handleDismissPokeInvite}
+      onSendDm={handleSendDirectMessage}
+      onMarkDmRead={handleMarkDirectMessagesRead}
     />
   );
 
@@ -3122,6 +3215,7 @@ export default function App() {
             pokedCooldownMap={pokedCooldownMap}
             pokeNowMs={pokeNowMs}
             onPokePlayer={handlePokeOnlinePlayer}
+            onMessagePlayer={handleOpenDmWithPlayer}
             onRoomJoined={(room) => {
               soundFX.prime();
               mpRecordedRoomRef.current = null;
