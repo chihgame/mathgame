@@ -1634,18 +1634,47 @@ export interface DirectMessage {
   id: string;
   threadId: string;
   fromUid: string;
+  fromAccountKey?: string;
   fromName: string;
   fromProtagonistId: string;
   toUid: string;
+  toAccountKey?: string;
   toName: string;
   text: string;
   isRead: boolean;
   createdAtMs: number;
+  pending?: boolean;
 }
 
-export function buildDmThreadId(uidA: string, uidB: string): string {
-  const safeA = uidA.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
-  const safeB = uidB.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
+function sanitizeAccountKey(raw?: string): string {
+  const clean = (raw ?? '').trim().toLowerCase();
+  return /^[a-z0-9_-]{4,48}$/.test(clean) ? clean : '';
+}
+
+export function formatFriendlyDmError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    return '私訊權限遭拒，請重新整理頁面後再試。';
+  }
+  if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
+    return '網路連線異常，目前無法同步私訊。';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return '目前私訊流量已達上限，請稍後再試。';
+  }
+  if (lower.includes('failed-precondition')) {
+    return '私訊資料索引尚未就緒，請稍後再試。';
+  }
+  if (raw && /[\u4e00-\u9fff]/.test(raw) && !raw.startsWith('{')) {
+    return raw;
+  }
+  return '私訊傳送或同步失敗，請稍後再試。';
+}
+
+export function buildDmThreadId(keyA: string, keyB: string): string {
+  const safeA = keyA.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
+  const safeB = keyB.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 56);
   const pair = safeA <= safeB ? [safeA, safeB] : [safeB, safeA];
   return `${pair[0]}__${pair[1]}`.slice(0, 128);
 }
@@ -1661,80 +1690,129 @@ function buildDmDocId(): string {
 
 export async function sendDirectMessage(params: {
   fromUid: string;
+  fromAccountKey?: string;
   fromName: string;
   fromProtagonistId: string;
   toUid: string;
+  toAccountKey?: string;
   toName: string;
   text: string;
-}): Promise<void> {
+}): Promise<DirectMessage> {
   const cleanText = params.text.trim().slice(0, DM_MAX_TEXT_LEN);
-  if (
-    !cleanText ||
-    !params.fromUid ||
-    !params.toUid ||
-    params.fromUid === params.toUid
-  ) {
-    return;
+  if (!cleanText) {
+    throw new Error('請先輸入私訊內容。');
+  }
+  if (!params.fromUid || !params.toUid) {
+    throw new Error('找不到收件玩家資料，請重新整理後再試。');
+  }
+  const safeFromAcct = sanitizeAccountKey(params.fromAccountKey);
+  const safeToAcct = sanitizeAccountKey(params.toAccountKey);
+  if (params.fromUid === params.toUid || (safeFromAcct && safeToAcct && safeFromAcct === safeToAcct)) {
+    throw new Error('無法傳送私訊給自己。');
   }
 
   const msgId = buildDmDocId();
-  const threadId = buildDmThreadId(params.fromUid, params.toUid);
+  const threadId =
+    safeFromAcct && safeToAcct
+      ? buildDmThreadId(safeFromAcct, safeToAcct)
+      : buildDmThreadId(params.fromUid, params.toUid);
   const safeFromName = params.fromName.trim().slice(0, 32) || '挑戰玩家';
   const safeToName = params.toName.trim().slice(0, 32) || '在線玩家';
   const safeProtagId =
     params.fromProtagonistId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'protag_1';
 
-  try {
-    await setDoc(doc(db, 'mp_direct_messages', msgId), {
-      id: msgId,
-      threadId,
-      fromUid: params.fromUid,
-      fromName: safeFromName,
-      fromProtagonistId: safeProtagId,
-      toUid: params.toUid,
-      toName: safeToName,
-      text: cleanText,
-      isRead: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `mp_direct_messages/${msgId}`);
+  const payload: Record<string, unknown> = {
+    id: msgId,
+    threadId,
+    fromUid: params.fromUid,
+    fromName: safeFromName,
+    fromProtagonistId: safeProtagId,
+    toUid: params.toUid,
+    toName: safeToName,
+    text: cleanText,
+    isRead: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (safeFromAcct) {
+    payload.fromAccountKey = safeFromAcct;
   }
+  if (safeToAcct) {
+    payload.toAccountKey = safeToAcct;
+  }
+
+  try {
+    await setDoc(doc(db, 'mp_direct_messages', msgId), payload);
+  } catch (error) {
+    console.error('sendDirectMessage failed:', error);
+    try {
+      handleFirestoreError(error, OperationType.CREATE, `mp_direct_messages/${msgId}`);
+    } catch {
+      // Throw a clear user-facing error instead of raw serialized JSON
+    }
+    throw new Error(formatFriendlyDmError(error));
+  }
+
+  return {
+    id: msgId,
+    threadId,
+    fromUid: params.fromUid,
+    fromAccountKey: safeFromAcct || undefined,
+    fromName: safeFromName,
+    fromProtagonistId: safeProtagId,
+    toUid: params.toUid,
+    toAccountKey: safeToAcct || undefined,
+    toName: safeToName,
+    text: cleanText,
+    isRead: false,
+    createdAtMs: Date.now(),
+    pending: true,
+  };
 }
 
 export function subscribeDirectMessages(
   myUid: string,
   onUpdate: (messages: DirectMessage[]) => void,
+  options?: {
+    myAccountKey?: string;
+    onError?: (friendlyError: string) => void;
+  },
 ): Unsubscribe {
-  const incomingMap = new Map<string, DirectMessage>();
-  const outgoingMap = new Map<string, DirectMessage>();
+  const safeAccountKey = sanitizeAccountKey(options?.myAccountKey);
+  const bucketMaps = new Map<string, Map<string, DirectMessage>>();
   const cleanedExpiredIds = new Set<string>();
+  let reportedError = false;
 
   const emitMerged = () => {
     const now = Date.now();
     const merged = new Map<string, DirectMessage>();
-    for (const msg of incomingMap.values()) {
-      if (now - msg.createdAtMs <= DM_RETENTION_MS) {
-        merged.set(msg.id, msg);
-      }
-    }
-    for (const msg of outgoingMap.values()) {
-      if (now - msg.createdAtMs <= DM_RETENTION_MS) {
-        merged.set(msg.id, msg);
+    for (const bucket of bucketMaps.values()) {
+      for (const msg of bucket.values()) {
+        if (now - msg.createdAtMs <= DM_RETENTION_MS) {
+          merged.set(msg.id, msg);
+        }
       }
     }
     const list = Array.from(merged.values()).sort(
       (a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id),
     );
+    if (reportedError) {
+      reportedError = false;
+      options?.onError?.('');
+    }
     onUpdate(list);
   };
 
   const processSnapshot = (
-    targetMap: Map<string, DirectMessage>,
+    bucketKey: string,
     snapshot: QuerySnapshot<DocumentData, DocumentData>,
   ) => {
     const now = Date.now();
+    let targetMap = bucketMaps.get(bucketKey);
+    if (!targetMap) {
+      targetMap = new Map<string, DirectMessage>();
+      bucketMaps.set(bucketKey, targetMap);
+    }
     targetMap.clear();
     snapshot.forEach((docSnap) => {
       const d = docSnap.data();
@@ -1752,48 +1830,61 @@ export function subscribeDirectMessages(
         id: String(d.id ?? docSnap.id),
         threadId: String(d.threadId ?? ''),
         fromUid: String(d.fromUid ?? ''),
+        fromAccountKey: typeof d.fromAccountKey === 'string' && d.fromAccountKey ? d.fromAccountKey : undefined,
         fromName: String(d.fromName ?? '玩家'),
         fromProtagonistId: String(d.fromProtagonistId ?? 'protag_1'),
         toUid: String(d.toUid ?? ''),
+        toAccountKey: typeof d.toAccountKey === 'string' && d.toAccountKey ? d.toAccountKey : undefined,
         toName: String(d.toName ?? '玩家'),
         text: String(d.text ?? ''),
         isRead: Boolean(d.isRead),
         createdAtMs,
+        pending: Boolean(docSnap.metadata?.hasPendingWrites),
       };
-      targetMap.set(msg.id, msg);
+      targetMap!.set(msg.id, msg);
     });
     emitMerged();
   };
 
-  const incomingQuery = query(
-    collection(db, 'mp_direct_messages'),
-    where('toUid', '==', myUid),
-    limit(60),
-  );
-  const outgoingQuery = query(
-    collection(db, 'mp_direct_messages'),
-    where('fromUid', '==', myUid),
-    limit(60),
-  );
+  const handleListenerError = (bucketKey: string, error: unknown) => {
+    reportedError = true;
+    options?.onError?.(formatFriendlyDmError(error));
+    try {
+      handleFirestoreError(error, OperationType.LIST, `mp_direct_messages:${bucketKey}`);
+    } catch {
+      // Logged via handleFirestoreError; avoid crashing snapshot teardown
+    }
+  };
 
-  const unsubIn = onSnapshot(
-    incomingQuery,
-    (snap) => processSnapshot(incomingMap, snap),
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'mp_direct_messages');
-    },
-  );
-  const unsubOut = onSnapshot(
-    outgoingQuery,
-    (snap) => processSnapshot(outgoingMap, snap),
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'mp_direct_messages');
-    },
-  );
+  const unsubs: Unsubscribe[] = [];
+  const addSub = (bucketKey: string, field: string, value: string) => {
+    const q = query(
+      collection(db, 'mp_direct_messages'),
+      where(field, '==', value),
+      limit(60),
+    );
+    unsubs.push(
+      onSnapshot(
+        q,
+        (snap) => processSnapshot(bucketKey, snap),
+        (error) => handleListenerError(bucketKey, error),
+      ),
+    );
+  };
+
+  if (myUid) {
+    addSub('inUid', 'toUid', myUid);
+    addSub('outUid', 'fromUid', myUid);
+  }
+  if (safeAccountKey) {
+    addSub('inAcct', 'toAccountKey', safeAccountKey);
+    addSub('outAcct', 'fromAccountKey', safeAccountKey);
+  }
 
   return () => {
-    unsubIn();
-    unsubOut();
+    for (const unsub of unsubs) {
+      unsub();
+    }
   };
 }
 

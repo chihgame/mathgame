@@ -727,6 +727,7 @@ export default function App() {
   const [globalPresenceLoaded, setGlobalPresenceLoaded] = useState<boolean>(false);
   const [incomingPokes, setIncomingPokes] = useState<MultiplayerPoke[]>([]);
   const [directMessages, setDirectMessages] = useState<DirectMessage[]>([]);
+  const [dmLoadError, setDmLoadError] = useState<string | null>(null);
   const [openDmRequest, setOpenDmRequest] = useState<{
     partner: DmPartnerTarget;
     nonce: number;
@@ -945,6 +946,7 @@ export default function App() {
     if (!isLoggedIn) {
       setIncomingPokes([]);
       setDirectMessages([]);
+      setDmLoadError(null);
       setLineupWallEntries([]);
       setOpenDmRequest(null);
       seenDmIdsRef.current.clear();
@@ -972,28 +974,42 @@ export default function App() {
         }
       }
     });
-    const unsubDms = subscribeDirectMessages(mpSessionUid, (messages) => {
-      setDirectMessages(messages);
-      if (dmInitialLoadRef.current) {
-        for (const m of messages) {
-          seenDmIdsRef.current.add(m.id);
+    const unsubDms = subscribeDirectMessages(
+      mpSessionUid,
+      (messages) => {
+        setDmLoadError(null);
+        setDirectMessages(messages);
+        if (dmInitialLoadRef.current) {
+          for (const m of messages) {
+            seenDmIdsRef.current.add(m.id);
+          }
+          dmInitialLoadRef.current = false;
+          return;
         }
-        dmInitialLoadRef.current = false;
-        return;
-      }
-      let hasNewIncoming = false;
-      for (const m of messages) {
-        if (!seenDmIdsRef.current.has(m.id)) {
-          seenDmIdsRef.current.add(m.id);
-          if (m.toUid === mpSessionUid && !m.isRead) {
-            hasNewIncoming = true;
+        let hasNewIncoming = false;
+        for (const m of messages) {
+          if (!seenDmIdsRef.current.has(m.id)) {
+            seenDmIdsRef.current.add(m.id);
+            const isToMe =
+              myAccountKey && m.toAccountKey
+                ? m.toAccountKey === myAccountKey
+                : m.toUid === mpSessionUid;
+            if (isToMe && !m.isRead) {
+              hasNewIncoming = true;
+            }
           }
         }
-      }
-      if (hasNewIncoming && !isActivelyPlayingRef.current) {
-        soundFX.playLockIn();
-      }
-    });
+        if (hasNewIncoming && !isActivelyPlayingRef.current) {
+          soundFX.playLockIn();
+        }
+      },
+      {
+        myAccountKey,
+        onError: (friendlyMsg) => {
+          setDmLoadError(friendlyMsg || null);
+        },
+      },
+    );
     const tickId = window.setInterval(() => {
       setPokeNowMs(Date.now());
     }, 1000);
@@ -2113,6 +2129,7 @@ export default function App() {
     setMathMatch(null);
     setShowAllDefeatedScreen(false);
     setDirectMessages([]);
+    setDmLoadError(null);
     setOpenDmRequest(null);
     void removePresence(mpSessionUid);
     setActiveAccount(null);
@@ -2214,13 +2231,21 @@ export default function App() {
   };
 
   const handleSendDirectMessage = async (target: DmPartnerTarget, text: string) => {
-    await sendDirectMessage({
+    const sent = await sendDirectMessage({
       fromUid: mpSessionUid,
+      fromAccountKey: myAccountKey,
       fromName: playerName,
       fromProtagonistId: selectedProtagonistId,
       toUid: target.uid,
+      toAccountKey: target.accountKey,
       toName: target.displayName,
       text,
+    });
+    seenDmIdsRef.current.add(sent.id);
+    setDmLoadError(null);
+    setDirectMessages((prev) => {
+      if (prev.some((m) => m.id === sent.id)) return prev;
+      return [...prev, sent];
     });
   };
 
@@ -2234,10 +2259,17 @@ export default function App() {
   };
 
   const handleOpenDmWithPlayer = (target: MultiplayerPresence) => {
-    if (!target.uid || target.uid === mpSessionUid) return;
+    if (
+      !target.uid ||
+      target.uid === mpSessionUid ||
+      (myAccountKey && target.accountKey && target.accountKey === myAccountKey)
+    ) {
+      return;
+    }
     setOpenDmRequest({
       partner: {
         uid: target.uid,
+        accountKey: target.accountKey,
         displayName: target.displayName,
         protagonistId: target.protagonistId,
       },
@@ -2248,9 +2280,11 @@ export default function App() {
   const pokeOverlayNode = (
     <PokeDockAndToast
       sessionUid={mpSessionUid}
+      myAccountKey={myAccountKey}
       onlinePlayers={globalOnlinePlayers}
       incomingPokes={incomingPokes}
       directMessages={directMessages}
+      dmLoadError={dmLoadError}
       pokedCooldownMap={pokedCooldownMap}
       nowMs={pokeNowMs}
       isActivelyPlaying={isActivelyPlaying}

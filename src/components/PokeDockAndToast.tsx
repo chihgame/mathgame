@@ -22,15 +22,18 @@ import {
 
 export interface DmPartnerTarget {
   uid: string;
+  accountKey?: string;
   displayName: string;
   protagonistId: string;
 }
 
 interface PokeDockAndToastProps {
   sessionUid: string;
+  myAccountKey?: string;
   onlinePlayers: MultiplayerPresence[];
   incomingPokes: MultiplayerPoke[];
   directMessages: DirectMessage[];
+  dmLoadError?: string | null;
   pokedCooldownMap: Record<string, number>;
   nowMs: number;
   isActivelyPlaying: boolean;
@@ -48,7 +51,9 @@ const PEEK_DURATION_MS = 3200;
 type DrawerTab = 'ONLINE' | 'DM';
 
 interface ThreadSummary {
+  partnerKey: string;
   partnerUid: string;
+  partnerAccountKey?: string;
   partnerName: string;
   partnerProtagonistId: string;
   lastMessage: DirectMessage;
@@ -69,9 +74,11 @@ function formatMessageTime(tsMs: number): string {
 
 export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
   sessionUid,
+  myAccountKey = '',
   onlinePlayers,
   incomingPokes,
   directMessages,
+  dmLoadError = null,
   pokedCooldownMap,
   nowMs,
   isActivelyPlaying,
@@ -101,7 +108,35 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
   const lastHandledDmNonceRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  const otherPlayers = onlinePlayers.filter((p) => p.uid !== sessionUid);
+  const otherPlayers = onlinePlayers.filter(
+    (p) =>
+      p.uid !== sessionUid &&
+      !(myAccountKey && p.accountKey && p.accountKey === myAccountKey),
+  );
+
+  const isIncomingMessage = (m: DirectMessage): boolean => {
+    if (myAccountKey && m.toAccountKey) {
+      return m.toAccountKey === myAccountKey;
+    }
+    return m.toUid === sessionUid;
+  };
+
+  const isMyMessage = (m: DirectMessage): boolean => {
+    if (myAccountKey && m.fromAccountKey) {
+      return m.fromAccountKey === myAccountKey;
+    }
+    return m.fromUid === sessionUid;
+  };
+
+  const matchesPartner = (m: DirectMessage, partner: DmPartnerTarget): boolean => {
+    const incoming = isIncomingMessage(m);
+    const otherAcct = incoming ? m.fromAccountKey : m.toAccountKey;
+    const otherUid = incoming ? m.fromUid : m.toUid;
+    if (partner.accountKey && otherAcct) {
+      return otherAcct === partner.accountKey;
+    }
+    return otherUid === partner.uid;
+  };
 
   // Strictly enforce 3-hour display window based on current ticking time
   const activeMessages = useMemo(
@@ -110,27 +145,51 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
   );
 
   const unreadDmMessages = useMemo(
-    () => activeMessages.filter((m) => m.toUid === sessionUid && !m.isRead),
-    [activeMessages, sessionUid],
+    () =>
+      activeMessages.filter(
+        (m) =>
+          (myAccountKey && m.toAccountKey
+            ? m.toAccountKey === myAccountKey
+            : m.toUid === sessionUid) && !m.isRead,
+      ),
+    [activeMessages, myAccountKey, sessionUid],
   );
 
   const threadSummaries = useMemo<ThreadSummary[]>(() => {
     const map = new Map<string, ThreadSummary>();
     for (const msg of activeMessages) {
-      const isIncoming = msg.toUid === sessionUid;
-      const partnerUid = isIncoming ? msg.fromUid : msg.toUid;
-      if (!partnerUid || partnerUid === sessionUid) continue;
-      const liveOnline = onlinePlayers.find((p) => p.uid === partnerUid);
+      const isIncoming =
+        myAccountKey && msg.toAccountKey
+          ? msg.toAccountKey === myAccountKey
+          : msg.toUid === sessionUid;
+      const partnerAccountKey = isIncoming ? msg.fromAccountKey : msg.toAccountKey;
+      const rawPartnerUid = isIncoming ? msg.fromUid : msg.toUid;
+      const partnerKey = partnerAccountKey || rawPartnerUid;
+      if (
+        !partnerKey ||
+        (partnerAccountKey && myAccountKey && partnerAccountKey === myAccountKey) ||
+        (!partnerAccountKey && rawPartnerUid === sessionUid)
+      ) {
+        continue;
+      }
+      const liveOnline = onlinePlayers.find((p) =>
+        partnerAccountKey && p.accountKey
+          ? p.accountKey === partnerAccountKey
+          : p.uid === rawPartnerUid,
+      );
+      const partnerUid = liveOnline?.uid || rawPartnerUid;
       const partnerName =
         liveOnline?.displayName || (isIncoming ? msg.fromName : msg.toName) || '玩家';
       const partnerProtagonistId =
         liveOnline?.protagonistId ||
         (isIncoming ? msg.fromProtagonistId : 'protag_1');
-      const existing = map.get(partnerUid);
+      const existing = map.get(partnerKey);
       const addUnread = isIncoming && !msg.isRead ? 1 : 0;
       if (!existing) {
-        map.set(partnerUid, {
+        map.set(partnerKey, {
+          partnerKey,
           partnerUid,
+          partnerAccountKey: partnerAccountKey || liveOnline?.accountKey || undefined,
           partnerName,
           partnerProtagonistId,
           lastMessage: msg,
@@ -140,6 +199,9 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
         existing.unreadCount += addUnread;
         if (msg.createdAtMs >= existing.lastMessage.createdAtMs) {
           existing.lastMessage = msg;
+          existing.partnerUid = partnerUid;
+          existing.partnerAccountKey =
+            partnerAccountKey || liveOnline?.accountKey || existing.partnerAccountKey;
           existing.partnerName = partnerName;
           existing.partnerProtagonistId = partnerProtagonistId;
         }
@@ -148,16 +210,28 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
     return Array.from(map.values()).sort(
       (a, b) => b.lastMessage.createdAtMs - a.lastMessage.createdAtMs,
     );
-  }, [activeMessages, onlinePlayers, sessionUid]);
+  }, [activeMessages, onlinePlayers, myAccountKey, sessionUid]);
 
   const activeThreadMessages = useMemo(() => {
     if (!activePartner) return [];
-    return activeMessages.filter(
-      (m) =>
-        (m.fromUid === sessionUid && m.toUid === activePartner.uid) ||
-        (m.fromUid === activePartner.uid && m.toUid === sessionUid),
-    );
-  }, [activeMessages, activePartner, sessionUid]);
+    return activeMessages.filter((m) => {
+      const isIncoming =
+        myAccountKey && m.toAccountKey
+          ? m.toAccountKey === myAccountKey
+          : m.toUid === sessionUid;
+      const isOutgoing =
+        myAccountKey && m.fromAccountKey
+          ? m.fromAccountKey === myAccountKey
+          : m.fromUid === sessionUid;
+      if (!isIncoming && !isOutgoing) return false;
+      const otherAcct = isIncoming ? m.fromAccountKey : m.toAccountKey;
+      const otherUid = isIncoming ? m.fromUid : m.toUid;
+      if (activePartner.accountKey && otherAcct) {
+        return otherAcct === activePartner.accountKey;
+      }
+      return otherUid === activePartner.uid;
+    });
+  }, [activeMessages, activePartner, myAccountKey, sessionUid]);
 
   const pokeUnreadCount = incomingPokes.length;
   const dmUnreadCount = unreadDmMessages.length;
@@ -185,7 +259,12 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
   useEffect(() => {
     if (!dockExpanded || drawerTab !== 'DM' || !activePartner || isActivelyPlaying) return;
     const toMark = activeThreadMessages
-      .filter((m) => m.toUid === sessionUid && !m.isRead)
+      .filter(
+        (m) =>
+          (myAccountKey && m.toAccountKey
+            ? m.toAccountKey === myAccountKey
+            : m.toUid === sessionUid) && !m.isRead,
+      )
       .map((m) => m.id);
     if (toMark.length > 0) {
       onMarkDmRead(toMark);
@@ -196,6 +275,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
     activePartner,
     isActivelyPlaying,
     activeThreadMessages,
+    myAccountKey,
     sessionUid,
     onMarkDmRead,
   ]);
@@ -235,7 +315,9 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
       chosen.kind === 'DM' &&
       dockExpanded &&
       drawerTab === 'DM' &&
-      activePartner?.uid === chosen.dm!.fromUid
+      activePartner &&
+      chosen.dm &&
+      matchesPartner(chosen.dm, activePartner)
     ) {
       return;
     }
@@ -294,8 +376,12 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
     try {
       await onSendDm(activePartner, trimmed);
       setDraftText('');
-    } catch {
-      setSendError('傳送失敗，請稍後再試。');
+    } catch (err) {
+      setSendError(
+        err instanceof Error && err.message
+          ? err.message
+          : '傳送失敗，請稍後再試。',
+      );
     } finally {
       setSending(false);
     }
@@ -432,6 +518,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                 onClick={() =>
                   openChatWith({
                     uid: activePeek.dm!.fromUid,
+                    accountKey: activePeek.dm!.fromAccountKey,
                     displayName: activePeek.dm!.fromName,
                     protagonistId: activePeek.dm!.fromProtagonistId,
                   })
@@ -451,6 +538,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                   onClick={() =>
                     openChatWith({
                       uid: activePeek.dm!.fromUid,
+                      accountKey: activePeek.dm!.fromAccountKey,
                       displayName: activePeek.dm!.fromName,
                       protagonistId: activePeek.dm!.fromProtagonistId,
                     })
@@ -694,6 +782,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                             onClick={() =>
                               openChatWith({
                                 uid: player.uid,
+                                accountKey: player.accountKey,
                                 displayName: player.displayName,
                                 protagonistId: player.protagonistId,
                               })
@@ -763,7 +852,11 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                   </div>
                 </div>
                 {(() => {
-                  const onlineMatch = otherPlayers.find((p) => p.uid === activePartner.uid);
+                  const onlineMatch = otherPlayers.find((p) =>
+                    activePartner.accountKey && p.accountKey
+                      ? p.accountKey === activePartner.accountKey
+                      : p.uid === activePartner.uid,
+                  );
                   if (!onlineMatch) return null;
                   const onCooldown = (pokedCooldownMap[onlineMatch.uid] ?? 0) > nowMs;
                   return (
@@ -782,6 +875,11 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
 
               {/* Message History */}
               <div className="flex-1 space-y-2 overflow-y-auto px-2.5 py-2.5">
+                {dmLoadError && (
+                  <div className="rounded-lg border border-rose-500/50 bg-rose-950/70 px-2.5 py-1.5 text-[11px] font-bold text-rose-200">
+                    {dmLoadError}
+                  </div>
+                )}
                 {activeThreadMessages.length === 0 ? (
                   <p className="py-8 text-center text-[11px] text-slate-400">
                     還沒有對話紀錄，打個招呼吧！
@@ -790,7 +888,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                   </p>
                 ) : (
                   activeThreadMessages.map((msg) => {
-                    const isMine = msg.fromUid === sessionUid;
+                    const isMine = isMyMessage(msg);
                     return (
                       <div
                         key={msg.id}
@@ -801,13 +899,15 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                             isMine
                               ? 'rounded-br-sm bg-sky-500 font-medium text-slate-950'
                               : 'rounded-bl-sm bg-[#0E1629] text-slate-100 border border-slate-700/80'
-                          }`}
+                          } ${msg.pending ? 'opacity-80' : ''}`}
                         >
                           {msg.text}
                         </div>
                         <span className="mt-0.5 px-1 font-mono-num text-[9px] text-slate-500 tabular-nums">
-                          {formatMessageTime(msg.createdAtMs)}
-                          {isMine && msg.isRead ? ' · 已讀' : ''}
+                          {msg.pending
+                            ? '傳送中⋯⋯'
+                            : formatMessageTime(msg.createdAtMs)}
+                          {isMine && !msg.pending && msg.isRead ? ' · 已讀' : ''}
                         </span>
                       </div>
                     );
@@ -853,6 +953,12 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                 對話紀錄僅保留 3 小時，逾期自動清除。
               </div>
 
+              {dmLoadError && (
+                <div className="rounded-lg border border-rose-500/50 bg-rose-950/70 px-2.5 py-1.5 text-[11px] font-bold text-rose-200">
+                  {dmLoadError}
+                </div>
+              )}
+
               {threadSummaries.length === 0 ? (
                 <div className="space-y-2 py-4 text-center">
                   <p className="text-[11px] text-slate-400">
@@ -875,15 +981,16 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                       PROTAGONIST_ROLES.find((r) => r.id === thread.partnerProtagonistId) ??
                       PROTAGONIST_ROLES[0];
                     const role = resolveProtagonistWithOverrides(baseRole, assetOverrides);
-                    const isMine = thread.lastMessage.fromUid === sessionUid;
+                    const isMine = isMyMessage(thread.lastMessage);
 
                     return (
                       <button
-                        key={thread.partnerUid}
+                        key={thread.partnerKey}
                         type="button"
                         onClick={() =>
                           openChatWith({
                             uid: thread.partnerUid,
+                            accountKey: thread.partnerAccountKey,
                             displayName: thread.partnerName,
                             protagonistId: thread.partnerProtagonistId,
                           })

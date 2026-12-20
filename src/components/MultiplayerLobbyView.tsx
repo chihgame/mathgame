@@ -705,7 +705,9 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                         : p.status === 'MATCHING'
                           ? '配對中'
                           : '大廳中';
-                    const isSelf = p.uid === sessionUid;
+                    const isSelf =
+                      p.uid === sessionUid ||
+                      (Boolean(accountKey) && Boolean(p.accountKey) && p.accountKey === accountKey);
                     const onCooldown = (pokedCooldownMap[p.uid] ?? 0) > (pokeNowMs ?? nowTick);
                     return (
                       <div
