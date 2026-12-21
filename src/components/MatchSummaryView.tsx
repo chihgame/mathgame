@@ -239,7 +239,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
           {mp.lineupMessage && (
             <div className="mt-5 rounded-xl border border-fuchsia-400/50 bg-fuchsia-950/35 px-4 py-3 text-left">
               <div className="text-[11px] font-black text-fuchsia-300">
-                排隊打屁股記錄牆留言
+                排隊打屁股蓋章本留言
               </div>
               <p className="mt-1 text-sm font-bold text-white">「{mp.lineupMessage}」</p>
             </div>

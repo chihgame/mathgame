@@ -107,181 +107,85 @@ service cloud.firestore {
       ]);
     }
 
-    function roomCoreImmutable() {
-      return incoming().code == existing().code
-        && incoming().isPublic == existing().isPublic
-        && incoming().baseQuestionTimeMs == existing().baseQuestionTimeMs
-        && incoming().difficultyStage == existing().difficultyStage
-        && incoming().roundNumber == existing().roundNumber
-        && incoming().hostUid == existing().hostUid
-        && incoming().hostAccountKey == existing().hostAccountKey
-        && incoming().createdAt == existing().createdAt;
+    function roomCoreImmutable(e, d) {
+      return d.code == e.code
+        && d.isPublic == e.isPublic
+        && d.baseQuestionTimeMs == e.baseQuestionTimeMs
+        && d.difficultyStage == e.difficultyStage
+        && d.roundNumber == e.roundNumber
+        && d.hostUid == e.hostUid
+        && d.hostAccountKey == e.hostAccountKey
+        && d.createdAt == e.createdAt;
     }
 
-    function isJoinRoomAction() {
-      return existing().phase == 'WAITING'
-        && existing().guestUid == ''
-        && incoming().guestUid != ''
-        && incoming().guestUid != existing().hostUid
-        && incoming().phase == 'COUNTDOWN'
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'guestUid', 'guestAccountKey', 'guest', 'phase', 'updatedAt'
-        ]);
-    }
-
-    function isStartQuestionAction() {
-      return existing().phase == 'COUNTDOWN'
-        && existing().guestUid != ''
-        && incoming().phase == 'QUESTION'
-        && incoming().guestUid == existing().guestUid
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'phase', 'questionStartedAtMs', 'updatedAt'
-        ]);
-    }
-
-    function isHostQuestionAction() {
-      return existing().phase == 'QUESTION'
-        && incoming().phase == 'QUESTION'
-        && incoming().guestUid == existing().guestUid
-        && existing().host.answeredIndex == -1
+    function isSlotQuestionUpdate(oldSlot, newSlot) {
+      return oldSlot.answeredIndex == -1
         && (
-          incoming().host.answeredIndex >= 0
-          || incoming().host.answeredIndex == -2
-          || (incoming().host.answeredIndex == -1 && existing().host.activeSkillUsed == false && incoming().host.activeSkillUsed == true)
-        )
-        && incoming().diff(existing()).affectedKeys().hasOnly(['host', 'updatedAt']);
-    }
-
-    function isGuestQuestionAction() {
-      return existing().guestUid != ''
-        && existing().phase == 'QUESTION'
-        && incoming().phase == 'QUESTION'
-        && incoming().guestUid == existing().guestUid
-        && existing().guest.answeredIndex == -1
-        && (
-          incoming().guest.answeredIndex >= 0
-          || incoming().guest.answeredIndex == -2
-          || (incoming().guest.answeredIndex == -1 && existing().guest.activeSkillUsed == false && incoming().guest.activeSkillUsed == true)
-        )
-        && incoming().diff(existing()).affectedKeys().hasOnly(['guest', 'updatedAt']);
-    }
-
-    function isRevealRoundAction() {
-      return existing().phase == 'QUESTION'
-        && incoming().phase == 'REVEAL'
-        && incoming().guestUid == existing().guestUid
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'phase', 'host', 'guest', 'revealCorrectIndex', 'updatedAt'
-        ]);
-    }
-
-    function isNextQuestionAction() {
-      return existing().phase == 'REVEAL'
-        && incoming().phase == 'QUESTION'
-        && incoming().questionIndex == existing().questionIndex + 1
-        && incoming().guestUid == existing().guestUid
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'phase', 'questionIndex', 'questionStartedAtMs', 'host', 'guest', 'revealCorrectIndex', 'updatedAt'
-        ]);
-    }
-
-    function isFinalizeMatchAction() {
-      return existing().phase == 'REVEAL'
-        && incoming().phase in ['PUNISHMENT', 'SUMMARY']
-        && incoming().guestUid == existing().guestUid
-        && (
-          incoming().winnerUid == ''
-          || incoming().winnerUid == existing().hostUid
-          || incoming().winnerUid == existing().guestUid
-        )
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'phase', 'host', 'guest', 'winnerUid', 'loserUid', 'endReason',
-          'settlement', 'punishHits', 'punishLog', 'updatedAt'
-        ]);
-    }
-
-    function isMarkLoserAllDefeatedAction() {
-      return existing().phase == 'PUNISHMENT'
-        && incoming().phase == 'PUNISHMENT'
-        && existing().loserAllDefeated == false
-        && incoming().loserAllDefeated == true
-        && incoming().guestUid == existing().guestUid
-        && incoming().winnerUid == existing().winnerUid
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'loserAllDefeated', 'updatedAt'
-        ]);
-    }
-
-    function isPunishStrikeAction() {
-      return existing().phase == 'PUNISHMENT'
-        && incoming().phase == 'PUNISHMENT'
-        && existing().punishHits < existing().settlement.targetPunishHits
-        && incoming().punishHits == existing().punishHits + 1
-        && incoming().guestUid == existing().guestUid
-        && incoming().winnerUid == existing().winnerUid
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'punishHits', 'punishLog', 'updatedAt'
-        ]);
-    }
-
-    function isCompletePunishAction() {
-      return existing().phase == 'PUNISHMENT'
-        && existing().punishHits >= existing().settlement.targetPunishHits
-        && incoming().guestUid == existing().guestUid
-        && incoming().winnerUid == existing().winnerUid
-        && (
-          (incoming().phase == 'LINEUP_PUNISH' && incoming().loserAllDefeated == true && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'loserAllDefeated', 'updatedAt']))
-          || (incoming().phase == 'SUMMARY' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'updatedAt']))
+          newSlot.answeredIndex >= 0
+          || newSlot.answeredIndex == -2
+          || (newSlot.answeredIndex == -1 && oldSlot.activeSkillUsed == false && newSlot.activeSkillUsed == true)
         );
     }
 
-    function isLineupStrikeAction() {
-      return existing().phase == 'LINEUP_PUNISH'
-        && incoming().phase == 'LINEUP_PUNISH'
-        && existing().lineupHits < 6
-        && incoming().lineupHits == existing().lineupHits + 1
-        && incoming().guestUid == existing().guestUid
-        && incoming().winnerUid == existing().winnerUid
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'lineupHits', 'lineupMessage', 'updatedAt'
-        ]);
+    function canUpdateWaiting(e, d, changed) {
+      return e.guestUid == ''
+        && d.guestUid != ''
+        && d.guestUid != e.hostUid
+        && d.phase == 'COUNTDOWN'
+        && changed.hasOnly(['guestUid', 'guestAccountKey', 'guest', 'phase', 'updatedAt']);
     }
 
-    function isCompleteLineupAction() {
-      return existing().phase == 'LINEUP_PUNISH'
-        && incoming().phase == 'SUMMARY'
-        && incoming().guestUid == existing().guestUid
-        && incoming().winnerUid == existing().winnerUid
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'phase', 'lineupHits', 'lineupMessage', 'updatedAt'
-        ]);
-    }
-
-    function isSetRematchRoomAction() {
-      return existing().phase == 'SUMMARY'
-        && incoming().phase == 'SUMMARY'
-        && existing().rematchRoomCode == ''
-        && isValidRoomCode(incoming().rematchRoomCode)
-        && incoming().guestUid == existing().guestUid
-        && incoming().winnerUid == existing().winnerUid
-        && incoming().loserUid == existing().loserUid
-        && incoming().endReason == existing().endReason
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'rematchRoomCode', 'updatedAt'
-        ]);
-    }
-
-    function isForfeitMatchAction() {
-      return existing().phase in ['COUNTDOWN', 'QUESTION', 'REVEAL']
-        && incoming().phase == 'SUMMARY'
+    function canUpdateCountdown(e, d, changed) {
+      return e.guestUid != ''
+        && d.guestUid == e.guestUid
         && (
-          incoming().winnerUid == existing().hostUid
-          || incoming().winnerUid == existing().guestUid
-        )
-        && incoming().guestUid == existing().guestUid
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'phase', 'host', 'guest', 'winnerUid', 'loserUid', 'endReason', 'settlement', 'updatedAt'
-        ]);
+          (d.phase == 'QUESTION' && changed.hasOnly(['phase', 'questionStartedAtMs', 'updatedAt']))
+          || (d.phase == 'SUMMARY' && (d.winnerUid == e.hostUid || d.winnerUid == e.guestUid) && changed.hasOnly(['phase', 'host', 'guest', 'winnerUid', 'loserUid', 'endReason', 'settlement', 'updatedAt']))
+        );
+    }
+
+    function canUpdateQuestion(e, d, changed) {
+      return d.guestUid == e.guestUid && (
+        (d.phase == 'QUESTION' && changed.hasOnly(['host', 'updatedAt']) && isSlotQuestionUpdate(e.host, d.host))
+        || (d.phase == 'QUESTION' && e.guestUid != '' && changed.hasOnly(['guest', 'updatedAt']) && isSlotQuestionUpdate(e.guest, d.guest))
+        || (d.phase == 'REVEAL' && changed.hasOnly(['phase', 'host', 'guest', 'revealCorrectIndex', 'updatedAt']))
+        || (d.phase == 'SUMMARY' && (d.winnerUid == e.hostUid || d.winnerUid == e.guestUid) && changed.hasOnly(['phase', 'host', 'guest', 'winnerUid', 'loserUid', 'endReason', 'settlement', 'updatedAt']))
+      );
+    }
+
+    function canUpdateReveal(e, d, changed) {
+      return d.guestUid == e.guestUid && (
+        (d.phase == 'QUESTION' && d.questionIndex == e.questionIndex + 1 && changed.hasOnly(['phase', 'questionIndex', 'questionStartedAtMs', 'host', 'guest', 'revealCorrectIndex', 'updatedAt']))
+        || (d.phase in ['PUNISHMENT', 'SUMMARY'] && (d.winnerUid == '' || d.winnerUid == e.hostUid || d.winnerUid == e.guestUid) && changed.hasOnly(['phase', 'host', 'guest', 'winnerUid', 'loserUid', 'endReason', 'settlement', 'punishHits', 'punishLog', 'updatedAt']))
+        || (d.phase == 'SUMMARY' && (d.winnerUid == e.hostUid || d.winnerUid == e.guestUid) && changed.hasOnly(['phase', 'host', 'guest', 'winnerUid', 'loserUid', 'endReason', 'settlement', 'updatedAt']))
+      );
+    }
+
+    function canUpdatePunishment(e, d, changed) {
+      return d.guestUid == e.guestUid && d.winnerUid == e.winnerUid && (
+        (d.phase == 'PUNISHMENT' && e.loserAllDefeated == false && d.loserAllDefeated == true && changed.hasOnly(['loserAllDefeated', 'updatedAt']))
+        || (d.phase == 'PUNISHMENT' && e.punishHits < e.settlement.targetPunishHits && d.punishHits == e.punishHits + 1 && changed.hasOnly(['punishHits', 'punishLog', 'updatedAt']))
+        || (e.punishHits >= e.settlement.targetPunishHits && d.phase == 'LINEUP_PUNISH' && d.loserAllDefeated == true && changed.hasOnly(['phase', 'loserAllDefeated', 'updatedAt']))
+        || (e.punishHits >= e.settlement.targetPunishHits && d.phase == 'SUMMARY' && changed.hasOnly(['phase', 'updatedAt']))
+      );
+    }
+
+    function canUpdateLineup(e, d, changed) {
+      return d.guestUid == e.guestUid && d.winnerUid == e.winnerUid && (
+        (d.phase == 'LINEUP_PUNISH' && e.lineupHits < 6 && d.lineupHits == e.lineupHits + 1 && changed.hasOnly(['lineupHits', 'lineupMessage', 'updatedAt']))
+        || (d.phase == 'SUMMARY' && changed.hasOnly(['phase', 'lineupHits', 'lineupMessage', 'updatedAt']))
+      );
+    }
+
+    function canUpdateSummary(e, d, changed) {
+      return d.phase == 'SUMMARY'
+        && e.rematchRoomCode == ''
+        && isValidRoomCode(d.rematchRoomCode)
+        && d.guestUid == e.guestUid
+        && d.winnerUid == e.winnerUid
+        && d.loserUid == e.loserUid
+        && d.endReason == e.endReason
+        && changed.hasOnly(['rematchRoomCode', 'updatedAt']);
     }
 
     // Collection 1: Connectivity verification doc
@@ -311,14 +215,15 @@ service cloud.firestore {
       allow delete: if isValidId(uid);
     }
 
-    function canUpdateRoom() {
-      return (existing().phase == 'WAITING' && isJoinRoomAction())
-        || (existing().phase == 'COUNTDOWN' && (isStartQuestionAction() || isForfeitMatchAction()))
-        || (existing().phase == 'QUESTION' && (isHostQuestionAction() || isGuestQuestionAction() || isRevealRoundAction() || isForfeitMatchAction()))
-        || (existing().phase == 'REVEAL' && (isNextQuestionAction() || isFinalizeMatchAction() || isForfeitMatchAction()))
-        || (existing().phase == 'PUNISHMENT' && (isMarkLoserAllDefeatedAction() || isPunishStrikeAction() || isCompletePunishAction()))
-        || (existing().phase == 'LINEUP_PUNISH' && (isLineupStrikeAction() || isCompleteLineupAction()))
-        || (existing().phase == 'SUMMARY' && isSetRematchRoomAction());
+    function canUpdateRoom(e, d) {
+      let changed = d.diff(e).affectedKeys();
+      return (e.phase == 'WAITING' && canUpdateWaiting(e, d, changed))
+        || (e.phase == 'COUNTDOWN' && canUpdateCountdown(e, d, changed))
+        || (e.phase == 'QUESTION' && canUpdateQuestion(e, d, changed))
+        || (e.phase == 'REVEAL' && canUpdateReveal(e, d, changed))
+        || (e.phase == 'PUNISHMENT' && canUpdatePunishment(e, d, changed))
+        || (e.phase == 'LINEUP_PUNISH' && canUpdateLineup(e, d, changed))
+        || (e.phase == 'SUMMARY' && canUpdateSummary(e, d, changed));
     }
 
     // Collection 3: Real-time 1v1 10-question math battle rooms (zero PII, state-machine enforced)
@@ -342,10 +247,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow update: if isValidRoomCode(roomCode)
-        && isValidRoom(incoming(), roomCode)
-        && roomCoreImmutable()
-        && incoming().updatedAt == request.time
-        && canUpdateRoom();
+        && isValidRoom(request.resource.data, roomCode)
+        && roomCoreImmutable(resource.data, request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && canUpdateRoom(resource.data, request.resource.data);
 
       allow delete: if isValidRoomCode(roomCode)
         && existing().phase == 'WAITING'

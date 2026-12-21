@@ -9,6 +9,7 @@ import {
   getFirestore,
   limit,
   onSnapshot,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -356,6 +357,7 @@ export async function cleanupDuplicateAccountPresence(
   try {
     const q = query(
       collection(db, 'mp_presence'),
+      where('status', 'in', ['LOBBY', 'MATCHING', 'IN_MATCH']),
       where('accountKey', '==', accountKey),
       limit(10),
     );
@@ -421,6 +423,7 @@ export function subscribeOnlinePresence(
   const q = query(
     collection(db, 'mp_presence'),
     where('status', 'in', ['LOBBY', 'MATCHING', 'IN_MATCH']),
+    orderBy('updatedAt', 'desc'),
     limit(40),
   );
   return onSnapshot(
@@ -448,9 +451,7 @@ export function subscribeOnlinePresence(
       const seenKeys = new Set<string>();
       const deduped: MultiplayerPresence[] = [];
       for (const row of rawRows) {
-        const dedupKey = row.accountKey
-          ? `k:${row.accountKey}`
-          : `n:${row.displayName.trim().toLowerCase()}`;
+        const dedupKey = row.accountKey ? `k:${row.accountKey}` : `u:${row.uid}`;
         if (seenKeys.has(dedupKey)) {
           continue;
         }

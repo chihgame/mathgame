@@ -3958,10 +3958,10 @@ export default function App() {
                   <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <div>
                       <h3 className="text-base font-black text-emerald-200">
-                        成功送對手進排隊記錄牆
+                        排隊打屁股點名簿
                       </h3>
                       <p className="mt-0.5 text-[11px] text-slate-400">
-                        記錄你在真人連線成功將哪位對手送進排隊打屁股與你的留言
+                        記下你在真人連線成功請哪位對手排隊打屁股與你的可愛留言
                       </p>
                     </div>
                     <span className="shrink-0 rounded-md bg-emerald-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-emerald-200">
@@ -4022,10 +4022,10 @@ export default function App() {
                   <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <div>
                       <h3 className="text-base font-black text-fuchsia-200">
-                        被送進排隊打屁股記錄牆
+                        排隊打屁股蓋章本
                       </h3>
                       <p className="mt-0.5 text-[11px] text-slate-400">
-                        記錄你在真人連線中被哪位對手送進排隊打屁股與對方的留言
+                        收集你在真人連線中被哪位對手請去排隊打屁股蓋下的章與留言
                       </p>
                     </div>
                     <span className="shrink-0 rounded-md bg-fuchsia-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-fuchsia-200">
@@ -4035,7 +4035,7 @@ export default function App() {
 
                   {lineupWallEntries.length === 0 ? (
                     <div className="py-8 text-center text-xs leading-relaxed text-slate-400">
-                      目前這面牆乾乾淨淨的！尚未在真人連線中被對手送進排隊打屁股，繼續保持喔～
+                      目前這本蓋章本乾乾淨淨的！還沒被對手蓋過排隊打屁股印章，繼續保持喔～
                     </div>
                   ) : (
                     <div className="mt-4 space-y-3">

@@ -113,6 +113,11 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
       p.uid !== sessionUid &&
       !(myAccountKey && p.accountKey && p.accountKey === myAccountKey),
   );
+  const selfPresence = onlinePlayers.find(
+    (p) =>
+      p.uid === sessionUid ||
+      (Boolean(myAccountKey) && Boolean(p.accountKey) && p.accountKey === myAccountKey),
+  );
 
   const isIncomingMessage = (m: DirectMessage): boolean => {
     if (myAccountKey && m.toAccountKey) {
@@ -659,7 +664,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
 
           {/* Drawer Body */}
           {drawerTab === 'ONLINE' ? (
-            <div className="space-y-2.5 overflow-y-auto border-t border-slate-800 p-2.5">
+            <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto border-t border-slate-800 p-2.5">
               {/* Pending Incoming Poke Invitations */}
               {incomingPokes.length > 0 && (
                 <div className="space-y-1.5">
@@ -722,11 +727,14 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
               )}
 
               {/* Online Players List */}
-              {otherPlayers.length === 0 ? (
-                <p className="py-3 text-center text-[11px] text-slate-400">
-                  目前暫無其他在線玩家，可邀請朋友一同上線對戰或私訊。
+              {otherPlayers.length === 0 && (
+                <p className="py-2 text-center text-[11px] text-slate-400">
+                  {selfPresence
+                    ? '目前只有你在線，可邀請朋友一同上線對戰或私訊。'
+                    : '目前暫無其他在線玩家，可邀請朋友一同上線對戰或私訊。'}
                 </p>
-              ) : (
+              )}
+              {(otherPlayers.length > 0 || selfPresence) && (
                 <div className="space-y-1.5">
                   {otherPlayers.map((player) => {
                     const baseRole =
@@ -811,12 +819,52 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                       </div>
                     );
                   })}
+                  {selfPresence && (() => {
+                    const baseRole =
+                      PROTAGONIST_ROLES.find((r) => r.id === selfPresence.protagonistId) ??
+                      PROTAGONIST_ROLES[0];
+                    const role = resolveProtagonistWithOverrides(baseRole, assetOverrides);
+                    const statusText =
+                      selfPresence.status === 'IN_MATCH'
+                        ? '遊玩中'
+                        : selfPresence.status === 'MATCHING'
+                          ? '等待對手'
+                          : '大廳中';
+                    return (
+                      <div
+                        key={`self_${selfPresence.uid}`}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0E1629]/70 px-2.5 py-2 opacity-90"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <img
+                            src={role.avatar}
+                            alt={selfPresence.displayName}
+                            referrerPolicy="no-referrer"
+                            className={`h-8 w-6 shrink-0 rounded border border-slate-700 object-cover ${role.avatarClass}`}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-bold text-slate-200">
+                              {selfPresence.displayName}（你）
+                            </div>
+                            <div className="flex items-center gap-1 text-[10px] text-slate-400">
+                              <span className="truncate">{role.name}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-300/80">{statusText}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-300">
+                          自己
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>
           ) : activePartner ? (
             /* Active 1-on-1 Chat Thread */
-            <div className="flex min-h-[16rem] max-h-[54vh] flex-col border-t border-slate-800">
+            <div className="flex max-h-[54vh] min-h-0 flex-1 flex-col border-t border-slate-800">
               <div className="flex shrink-0 items-center justify-between gap-2 bg-[#0E1629]/80 px-2.5 py-2 border-b border-slate-800">
                 <div className="flex min-w-0 items-center gap-2">
                   <button
@@ -948,7 +996,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
             </div>
           ) : (
             /* DM Thread List */
-            <div className="space-y-2 overflow-y-auto border-t border-slate-800 p-2.5">
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto border-t border-slate-800 p-2.5">
               <div className="px-0.5 text-[10px] text-slate-400">
                 對話紀錄僅保留 3 小時，逾期自動清除。
               </div>
