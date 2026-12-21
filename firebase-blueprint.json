@@ -188,6 +188,8 @@
       "properties": {
         "id": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
         "targetAccountKey": { "type": "string", "minLength": 4, "maxLength": 48, "pattern": "^[a-z0-9_-]+$" },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "targetProtagonistId": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },
         "fromAccountKey": { "type": "string", "minLength": 4, "maxLength": 48, "pattern": "^[a-z0-9_-]+$" },
         "fromName": { "type": "string", "minLength": 1, "maxLength": 32 },
         "fromProtagonistId": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },

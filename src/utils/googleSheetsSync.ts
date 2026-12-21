@@ -19,6 +19,7 @@ import { getProtagonistById } from '../clientAssets';
 export const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 export const DEFAULT_SHEET_TAB_NAME = '玩家統計比較';
 export const DEFAULT_MATCH_LOG_TAB_NAME = '對戰與懲罰紀錄';
+export const DEFAULT_LINEUP_LOG_TAB_NAME = '排隊打屁股紀錄';
 export const SHEET_LINK_STORAGE_KEY = 'math_quiz_sheet_link_v1';
 export const LOCAL_ACCOUNTS_STORAGE_KEY = 'math_quiz_local_accounts_v1';
 export const PLAYER_SYNC_URL_STORAGE_KEY = 'math_quiz_apps_script_url_v1';
@@ -81,6 +82,21 @@ export interface SheetMatchLogEntry {
   rowIndex?: number;
 }
 
+export interface SheetLineupLogEntry {
+  id: string;
+  recordedAt: string;
+  roomCode: string;
+  fromAccountKey: string;
+  fromName: string;
+  fromProtagonistId: string;
+  targetAccountKey: string;
+  targetName: string;
+  targetProtagonistId: string;
+  message: string;
+  createdAtMs: number;
+  rowIndex?: number;
+}
+
 export interface PlayerAccountRecord {
   username: string;
   passwordHash: string;
@@ -99,6 +115,7 @@ export interface PlayerAccountRecord {
   totalSpankedByBoss: number;
   totalUltimateSpankedBoss?: number;
   totalUltimateSpankedByBoss?: number;
+  statsSeparatedV2?: boolean;
   highestUnlockedStage: number;
   bossCashMap: Record<string, number>;
   bossStats: Record<string, BossRecordStats>;
@@ -134,7 +151,7 @@ export const SHEET_HEADERS = [
   '打屁股次數',
   '被打屁股次數',
   '終極打屁股次數',
-  '被終極懲罰次數',
+  '被終極打屁股次數',
   '最高突破關卡',
   '建立時間',
   '最後更新時間',
@@ -159,6 +176,19 @@ export const MATCH_LOG_HEADERS = [
   '剩餘愛心數',
   '測驗紀錄／評語',
   '失敗題目',
+] as const;
+
+export const LINEUP_LOG_HEADERS = [
+  '紀錄ID',
+  '紀錄時間',
+  '房號',
+  '執行者帳號代碼',
+  '執行者暱稱',
+  '執行者角色',
+  '被送進帳號代碼',
+  '被送進暱稱',
+  '被送進角色',
+  '懲罰留言',
 ] as const;
 
 // OAuth access token is kept strictly in JS memory (never localStorage/sessionStorage).
@@ -334,6 +364,27 @@ export function computeHighestUnlockedStage(
     }
   }
   return highest;
+}
+
+export function normalizeSeparatedBossStats(
+  bossStats: Record<string, BossRecordStats>,
+  alreadySeparated = false,
+): Record<string, BossRecordStats> {
+  if (alreadySeparated) return bossStats;
+  const next: Record<string, BossRecordStats> = {};
+  for (const [key, stat] of Object.entries(bossStats ?? {})) {
+    const ultBy = Math.max(0, Number(stat?.ultimateSpankedByBoss ?? 0) || 0);
+    const rawBy = Math.max(0, Number(stat?.spankedByBoss ?? 0) || 0);
+    next[key] = {
+      wins: Math.max(0, Number(stat?.wins ?? 0) || 0),
+      losses: Math.max(0, Number(stat?.losses ?? 0) || 0),
+      spankedBoss: Math.max(0, Number(stat?.spankedBoss ?? 0) || 0),
+      spankedByBoss: Math.max(0, rawBy - ultBy),
+      ultimateSpankedBoss: Math.max(0, Number(stat?.ultimateSpankedBoss ?? 0) || 0),
+      ultimateSpankedByBoss: ultBy,
+    };
+  }
+  return next;
 }
 
 export function computeAggregateStats(
@@ -712,6 +763,11 @@ export async function createStatsSpreadsheet(
             title: DEFAULT_MATCH_LOG_TAB_NAME,
           },
         },
+        {
+          properties: {
+            title: DEFAULT_LINEUP_LOG_TAB_NAME,
+          },
+        },
       ],
     }),
   });
@@ -719,6 +775,7 @@ export async function createStatsSpreadsheet(
   const spreadsheetId = created.spreadsheetId;
   await writeSheetHeaders(token, spreadsheetId, DEFAULT_SHEET_TAB_NAME);
   await writeMatchLogHeaders(token, spreadsheetId, DEFAULT_MATCH_LOG_TAB_NAME);
+  await writeLineupLogHeaders(token, spreadsheetId, DEFAULT_LINEUP_LOG_TAB_NAME);
 
   return {
     spreadsheetId,
@@ -763,6 +820,7 @@ export async function checkHeadersNeedInit(
     String(firstRow[0] ?? '').trim() !== SHEET_HEADERS[0] ||
     String(firstRow[1] ?? '').trim() !== SHEET_HEADERS[1] ||
     String(firstRow[12] ?? '').trim() !== SHEET_HEADERS[12] ||
+    String(firstRow[13] ?? '').trim() !== SHEET_HEADERS[13] ||
     String(firstRow[18] ?? '').trim() !== SHEET_HEADERS[18]
   );
 }
@@ -1112,6 +1170,180 @@ export function mergeMatchLogs(
   return Array.from(map.values()).sort((a, b) => extractOrderTs(b) - extractOrderTs(a));
 }
 
+export function serializeLineupLogToRow(entry: SheetLineupLogEntry): (string | number)[] {
+  const fromRoleName = getProtagonistById(entry.fromProtagonistId)?.name || '主角';
+  const targetRoleName = getProtagonistById(entry.targetProtagonistId)?.name || '主角';
+  return [
+    sanitizeSheetCellText(entry.id),
+    sanitizeSheetCellText(
+      entry.recordedAt || new Date(entry.createdAtMs || Date.now()).toLocaleString('zh-TW', { hour12: false }),
+    ),
+    sanitizeSheetCellText(entry.roomCode),
+    sanitizeSheetCellText(entry.fromAccountKey),
+    sanitizeSheetCellText(entry.fromName),
+    sanitizeSheetCellText(fromRoleName),
+    sanitizeSheetCellText(entry.targetAccountKey),
+    sanitizeSheetCellText(entry.targetName),
+    sanitizeSheetCellText(targetRoleName),
+    sanitizeSheetCellText(entry.message),
+  ];
+}
+
+function parseLineupLogRow(row: unknown[], rowIndex: number): SheetLineupLogEntry | null {
+  const id = String(row[0] ?? '').trim();
+  if (!id) return null;
+  const recordedAt = String(row[1] ?? '').trim();
+  const parsedTs = Date.parse(recordedAt);
+  return {
+    id,
+    recordedAt,
+    roomCode: String(row[2] ?? '').trim(),
+    fromAccountKey: String(row[3] ?? '').trim(),
+    fromName: String(row[4] ?? '').trim() || '對手玩家',
+    fromProtagonistId: String(row[5] ?? '').trim() || 'protag_1',
+    targetAccountKey: String(row[6] ?? '').trim(),
+    targetName: String(row[7] ?? '').trim() || '對手玩家',
+    targetProtagonistId: String(row[8] ?? '').trim() || 'protag_1',
+    message: String(row[9] ?? '').trim(),
+    createdAtMs: Number.isFinite(parsedTs) ? parsedTs : 0,
+    rowIndex,
+  };
+}
+
+export async function writeLineupLogHeaders(
+  token: string,
+  spreadsheetId: string,
+  tabName = DEFAULT_LINEUP_LOG_TAB_NAME,
+): Promise<void> {
+  const range = encodeURIComponent(buildRange(tabName, 'A1:J1'));
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId,
+  )}/values/${range}?valueInputOption=RAW`;
+  await sheetsFetch(url, token, {
+    method: 'PUT',
+    body: JSON.stringify({
+      values: [[...LINEUP_LOG_HEADERS]],
+    }),
+  });
+}
+
+async function checkLineupLogHeadersNeedInit(
+  token: string,
+  spreadsheetId: string,
+  tabName = DEFAULT_LINEUP_LOG_TAB_NAME,
+): Promise<boolean> {
+  const range = encodeURIComponent(buildRange(tabName, 'A1:J1'));
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId,
+  )}/values/${range}`;
+  const resp = await sheetsFetch<{ values?: unknown[][] }>(url, token);
+  const firstRow = resp.values?.[0] ?? [];
+  return (
+    String(firstRow[0] ?? '').trim() !== LINEUP_LOG_HEADERS[0] ||
+    String(firstRow[6] ?? '').trim() !== LINEUP_LOG_HEADERS[6] ||
+    String(firstRow[9] ?? '').trim() !== LINEUP_LOG_HEADERS[9]
+  );
+}
+
+export async function fetchAllSheetLineupLogs(
+  token: string,
+  spreadsheetId: string,
+  tabName = DEFAULT_LINEUP_LOG_TAB_NAME,
+): Promise<SheetLineupLogEntry[]> {
+  const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId,
+  )}?fields=sheets.properties.title`;
+  const meta = await sheetsFetch<SpreadsheetMetadataResponse>(metaUrl, token);
+  const exists = (meta.sheets ?? []).some((s) => s.properties?.title?.trim() === tabName);
+  if (!exists) return [];
+
+  const range = encodeURIComponent(buildRange(tabName, 'A2:J5000'));
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId,
+  )}/values/${range}`;
+  const resp = await sheetsFetch<{ values?: unknown[][] }>(url, token);
+  const rows = resp.values ?? [];
+  const entries: SheetLineupLogEntry[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const parsed = parseLineupLogRow(rows[i], i + 2);
+    if (parsed) entries.push(parsed);
+  }
+  return entries;
+}
+
+export async function upsertLineupLogsToSheet(
+  token: string,
+  spreadsheetId: string,
+  entries: SheetLineupLogEntry[],
+  tabName = DEFAULT_LINEUP_LOG_TAB_NAME,
+): Promise<SheetLineupLogEntry[]> {
+  await ensureMatchLogTabExists(token, spreadsheetId, tabName);
+  const needHeaders = await checkLineupLogHeadersNeedInit(token, spreadsheetId, tabName);
+  if (needHeaders) {
+    await writeLineupLogHeaders(token, spreadsheetId, tabName);
+  }
+
+  const existing = await fetchAllSheetLineupLogs(token, spreadsheetId, tabName);
+  const byId = new Map<string, SheetLineupLogEntry>();
+  for (const row of existing) {
+    byId.set(row.id, row);
+  }
+
+  const rowsToAppend: (string | number)[][] = [];
+  const seenIds = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.id || seenIds.has(entry.id)) continue;
+    seenIds.add(entry.id);
+    const existingRow = byId.get(entry.id);
+    if (existingRow?.rowIndex) {
+      if (existingRow.message !== entry.message || (existingRow.targetName === '對手玩家' && entry.targetName !== '對手玩家')) {
+        const rowRange = encodeURIComponent(
+          buildRange(tabName, `A${existingRow.rowIndex}:J${existingRow.rowIndex}`),
+        );
+        const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          spreadsheetId,
+        )}/values/${rowRange}?valueInputOption=RAW`;
+        await sheetsFetch(url, token, {
+          method: 'PUT',
+          body: JSON.stringify({ values: [serializeLineupLogToRow(entry)] }),
+        });
+      }
+    } else {
+      rowsToAppend.push(serializeLineupLogToRow(entry));
+    }
+  }
+
+  if (rowsToAppend.length > 0) {
+    const range = encodeURIComponent(buildRange(tabName, 'A1:J1'));
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId,
+    )}/values/${range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
+    await sheetsFetch(url, token, {
+      method: 'POST',
+      body: JSON.stringify({ values: rowsToAppend }),
+    });
+  }
+
+  return fetchAllSheetLineupLogs(token, spreadsheetId, tabName);
+}
+
+export function mergeLineupLogs(
+  sheetLogs: SheetLineupLogEntry[],
+  localLogs: SheetLineupLogEntry[],
+): SheetLineupLogEntry[] {
+  const map = new Map<string, SheetLineupLogEntry>();
+  for (const item of sheetLogs) {
+    map.set(item.id, item);
+  }
+  for (const item of localLogs) {
+    const existing = map.get(item.id);
+    if (!existing || (existing.targetName === '對手玩家' && item.targetName !== '對手玩家')) {
+      map.set(item.id, { ...item, rowIndex: existing?.rowIndex });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+}
+
 export function exportPlayersToCsv(players: PlayerAccountRecord[], filenamePrefix = '數學挑戰王_玩家統計'): void {
   const escapeCsvCell = (val: string | number): string => {
     const safe = sanitizeSheetCellText(String(val ?? ''));
@@ -1197,6 +1429,7 @@ export function mergePlayerLists(
         protagonistPunishMap:
           local.protagonistPunishMap ?? existing.protagonistPunishMap,
         history: (local.history?.length ?? 0) > 0 ? local.history : existing.history,
+        statsSeparatedV2: Boolean(local.statsSeparatedV2 || existing.statsSeparatedV2),
         highestUnlockedStage: Math.max(
           existing.highestUnlockedStage || 1,
           local.highestUnlockedStage || 1,
@@ -1424,6 +1657,31 @@ export async function syncMatchLogToRemoteSheet(
   }
 }
 
+export async function syncLineupLogToRemoteSheet(
+  entry: SheetLineupLogEntry,
+): Promise<void> {
+  const endpoint = getPlayerSyncEndpoint();
+  if (!endpoint) return;
+  try {
+    const row = serializeLineupLogToRow(entry);
+    await fetch(endpoint, {
+      method: 'POST',
+      mode: 'no-cors',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify({
+        action: 'upsertLineupLog',
+        entryId: entry.id,
+        row,
+      }),
+    });
+  } catch {
+    // Fail silently so gameplay is never interrupted
+  }
+}
+
 export async function deletePlayerFromRemoteSheet(username: string): Promise<void> {
   const endpoint = getPlayerSyncEndpoint();
   if (!endpoint) return;
@@ -1543,8 +1801,8 @@ function doPost(e) {
 
     if (data.action === 'upsertStats' && data.username && Array.isArray(data.row)) {
       var sheet = ss.getSheetByName('玩家統計比較') || ss.insertSheet('玩家統計比較');
-      var headers = ['帳號','暱稱','學歷','就學狀態','性別','出戰角色','全員失敗次數','總通關場','總失敗場','通關率','打屁股次數','被打屁股次數','終極打屁股次數','被終極懲罰次數','最高突破關卡','建立時間','最後更新時間','安全驗證','社群帳號'];
-      if (sheet.getLastRow() === 0 || String(sheet.getRange(1, 18).getValue()).trim() !== '安全驗證' || String(sheet.getRange(1, 19).getValue()).trim() !== '社群帳號') {
+      var headers = ['帳號','暱稱','學歷','就學狀態','性別','出戰角色','全員失敗次數','總通關場','總失敗場','通關率','打屁股次數','被打屁股次數','終極打屁股次數','被終極打屁股次數','最高突破關卡','建立時間','最後更新時間','安全驗證','社群帳號'];
+      if (sheet.getLastRow() === 0 || String(sheet.getRange(1, 14).getValue()).trim() !== '被終極打屁股次數' || String(sheet.getRange(1, 18).getValue()).trim() !== '安全驗證' || String(sheet.getRange(1, 19).getValue()).trim() !== '社群帳號') {
         sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
       }
       var row = data.row.slice(0);
@@ -1611,6 +1869,34 @@ function doPost(e) {
             playerSheet.deleteRow(k + 1);
           }
         }
+      }
+      return ContentService.createTextOutput(JSON.stringify({ ok: true }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (data.action === 'upsertLineupLog' && data.entryId && Array.isArray(data.row)) {
+      var lineupSheet = ss.getSheetByName('排隊打屁股紀錄') || ss.insertSheet('排隊打屁股紀錄');
+      var lineupHeaders = ['紀錄ID','紀錄時間','房號','執行者帳號代碼','執行者暱稱','執行者角色','被送進帳號代碼','被送進暱稱','被送進角色','懲罰留言'];
+      if (lineupSheet.getLastRow() === 0 || String(lineupSheet.getRange(1, 7).getValue()).trim() !== '被送進帳號代碼' || String(lineupSheet.getRange(1, 10).getValue()).trim() !== '懲罰留言') {
+        lineupSheet.getRange(1, 1, 1, lineupHeaders.length).setValues([lineupHeaders]);
+      }
+      var lineupRow = data.row.slice(0);
+      while (lineupRow.length < lineupHeaders.length) lineupRow.push('');
+      if (lineupRow.length > lineupHeaders.length) lineupRow = lineupRow.slice(0, lineupHeaders.length);
+
+      var lLastRow = Math.max(1, lineupSheet.getLastRow());
+      var lIds = lineupSheet.getRange(1, 1, lLastRow, 1).getValues();
+      var lineupRowIdx = -1;
+      for (var m = 1; m < lIds.length; m++) {
+        if (String(lIds[m][0]) === String(data.entryId)) {
+          lineupRowIdx = m + 1;
+          break;
+        }
+      }
+      if (lineupRowIdx > 0) {
+        lineupSheet.getRange(lineupRowIdx, 1, 1, lineupHeaders.length).setValues([lineupRow]);
+      } else {
+        lineupSheet.appendRow(lineupRow);
       }
       return ContentService.createTextOutput(JSON.stringify({ ok: true }))
         .setMimeType(ContentService.MimeType.JSON);

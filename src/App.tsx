@@ -108,6 +108,7 @@ import {
   subscribeDirectMessages,
   subscribeIncomingPokes,
   subscribeLineupWall,
+  subscribeSentLineupWall,
   subscribeOnlinePresence,
   subscribeRoom,
   triggerPlayerActiveAbility,
@@ -122,6 +123,7 @@ import {
 import {
   type PlayerAccountRecord,
   type SheetConnectionInfo,
+  type SheetLineupLogEntry,
   type SheetMatchLogEntry,
   type SheetMatchRecord,
   ACTIVE_ACCOUNT_STORAGE_KEY,
@@ -132,8 +134,10 @@ import {
   loadLastSheetLink,
   loadLocalAccounts,
   mergePlayerLists,
+  normalizeSeparatedBossStats,
   saveLocalAccounts,
   subscribeGoogleAuth,
+  syncLineupLogToRemoteSheet,
   syncMatchLogToRemoteSheet,
   syncPlayerToRemoteSheet,
 } from './utils/googleSheetsSync';
@@ -345,7 +349,9 @@ export default function App() {
       if (savedUser) {
         const accounts = loadLocalAccounts();
         const found = accounts.find((a) => a.username.toLowerCase() === savedUser);
-        if (found?.bossStats) return found.bossStats;
+        if (found?.bossStats) {
+          return normalizeSeparatedBossStats(found.bossStats, found.statsSeparatedV2);
+        }
       }
     } catch {}
     return {};
@@ -436,6 +442,7 @@ export default function App() {
   const [sheetInfo, setSheetInfo] = useState<SheetConnectionInfo | null>(() => loadLastSheetLink());
   const [sheetPlayers, setSheetPlayers] = useState<PlayerAccountRecord[]>([]);
   const [sheetMatchLogs, setSheetMatchLogs] = useState<SheetMatchLogEntry[]>([]);
+  const [sheetLineupLogs, setSheetLineupLogs] = useState<SheetLineupLogEntry[]>([]);
   const [pendingSheetConfirm, setPendingSheetConfirm] = useState<SheetConfirmRequest | null>(null);
   const [confirmBusy, setConfirmBusy] = useState<boolean>(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -498,6 +505,7 @@ export default function App() {
       totalUltimateSpankedByBoss: keepRemoteTotals
         ? (activeAccount.totalUltimateSpankedByBoss ?? 0)
         : agg.totalUltimateSpankedByBoss,
+      statsSeparatedV2: true,
       highestUnlockedStage: Math.max(
         highestUnlockedStage,
         keepRemoteTotals ? activeAccount.highestUnlockedStage || 1 : 1,
@@ -558,6 +566,7 @@ export default function App() {
           clearedStageIds?: string[];
           allDefeatedCount?: number;
           bossStats?: Record<string, BossRecordStats>;
+          statsSeparatedV2?: boolean;
           protagonistPunishMap?: Record<string, ProtagonistPunishStatus>;
           lastDefeatingBossId?: string;
           history?: MatchRecord[];
@@ -575,7 +584,7 @@ export default function App() {
           setAllDefeatedCount(Math.max(0, Math.round(parsed.allDefeatedCount)));
         }
         if (parsed.bossStats && typeof parsed.bossStats === 'object') {
-          setBossStats(parsed.bossStats);
+          setBossStats(normalizeSeparatedBossStats(parsed.bossStats, parsed.statsSeparatedV2));
         }
         if (parsed.protagonistPunishMap && typeof parsed.protagonistPunishMap === 'object') {
           setProtagonistPunishMap(parsed.protagonistPunishMap);
@@ -601,6 +610,7 @@ export default function App() {
           clearedStageIds,
           allDefeatedCount,
           bossStats,
+          statsSeparatedV2: true,
           protagonistPunishMap,
           lastDefeatingBossId,
           history: history.slice(0, 40),
@@ -696,10 +706,37 @@ export default function App() {
   const [mpHeadToHead, setMpHeadToHead] = useState<HeadToHeadSummary | null>(null);
   const [mpRematchBusy, setMpRematchBusy] = useState<boolean>(false);
   const [lineupWallEntries, setLineupWallEntries] = useState<LineupWallEntry[]>([]);
+  const [sentLineupWallEntries, setSentLineupWallEntries] = useState<LineupWallEntry[]>([]);
+  const localLineupLogs = useMemo<SheetLineupLogEntry[]>(() => {
+    const map = new Map<string, LineupWallEntry>();
+    for (const entry of [...sentLineupWallEntries, ...lineupWallEntries]) {
+      const prev = map.get(entry.id);
+      if (!prev || entry.createdAtMs >= prev.createdAtMs) {
+        map.set(entry.id, entry);
+      }
+    }
+    return [...map.values()]
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .map((entry) => ({
+        id: entry.id,
+        recordedAt: new Date(entry.createdAtMs).toLocaleString('zh-TW', { hour12: false }),
+        roomCode: entry.roomCode,
+        fromAccountKey: entry.fromAccountKey,
+        fromName: entry.fromName,
+        fromProtagonistId: entry.fromProtagonistId,
+        targetAccountKey: entry.targetAccountKey,
+        targetName: entry.targetName ?? '',
+        targetProtagonistId: entry.targetProtagonistId ?? '',
+        message: entry.message,
+        createdAtMs: entry.createdAtMs,
+      }));
+  }, [lineupWallEntries, sentLineupWallEntries]);
   const mpWrongReviewsRef = useRef<MissedQuestionReview[]>([]);
   const mpRecordedWrongKeysRef = useRef<Set<string>>(new Set());
   const mpRecordedRoomRef = useRef<string | null>(null);
   const mpRecordedLossRoomRef = useRef<string | null>(null);
+  const mpRecordedWinStatRoomRef = useRef<string | null>(null);
+  const mpRecordedLossStatRoomRef = useRef<string | null>(null);
   const mpRecordedH2hRoomRef = useRef<string | null>(null);
   const mpRecordedPunishSyncRef = useRef<string | null>(null);
   const mpQuestionAnchorRef = useRef<{ sig: string; startedAtMs: number } | null>(null);
@@ -948,6 +985,7 @@ export default function App() {
       setDirectMessages([]);
       setDmLoadError(null);
       setLineupWallEntries([]);
+      setSentLineupWallEntries([]);
       setOpenDmRequest(null);
       seenDmIdsRef.current.clear();
       dmInitialLoadRef.current = true;
@@ -956,6 +994,11 @@ export default function App() {
     const unsubWall = myAccountKey
       ? subscribeLineupWall(myAccountKey, (entries) => {
           setLineupWallEntries(entries);
+        })
+      : () => {};
+    const unsubSentWall = myAccountKey
+      ? subscribeSentLineupWall(myAccountKey, (entries) => {
+          setSentLineupWallEntries(entries);
         })
       : () => {};
     const unsubPresence = subscribeOnlinePresence((players) => {
@@ -1015,6 +1058,7 @@ export default function App() {
     }, 1000);
     return () => {
       unsubWall();
+      unsubSentWall();
       unsubPresence();
       unsubPokes();
       unsubDms();
@@ -1053,7 +1097,12 @@ export default function App() {
   }, []);
 
   const recordOutcomeStats = useCallback(
-    (bossId: string, outcome: 'WIN' | 'LOSS', isUltimatePunishment = false) => {
+    (
+      bossId: string,
+      outcome: 'WIN' | 'LOSS',
+      isUltimatePunishment = false,
+      applySpankCount = true,
+    ) => {
       setBossStats((prev) => {
         const cur = prev[bossId] ?? {
           wins: 0,
@@ -1063,16 +1112,22 @@ export default function App() {
           ultimateSpankedBoss: 0,
           ultimateSpankedByBoss: 0,
         };
+        const incSpankBoss = outcome === 'WIN' && applySpankCount && !isUltimatePunishment ? 1 : 0;
+        const incUltSpankBoss =
+          outcome === 'WIN' && applySpankCount && isUltimatePunishment ? 1 : 0;
+        const incSpankByBoss =
+          outcome === 'LOSS' && applySpankCount && !isUltimatePunishment ? 1 : 0;
+        const incUltSpankByBoss =
+          outcome === 'LOSS' && applySpankCount && isUltimatePunishment ? 1 : 0;
         return {
           ...prev,
           [bossId]: {
             wins: cur.wins + (outcome === 'WIN' ? 1 : 0),
             losses: cur.losses + (outcome === 'LOSS' ? 1 : 0),
-            spankedBoss: cur.spankedBoss,
-            spankedByBoss: cur.spankedByBoss + (outcome === 'LOSS' ? 1 : 0),
-            ultimateSpankedBoss: cur.ultimateSpankedBoss ?? 0,
-            ultimateSpankedByBoss:
-              (cur.ultimateSpankedByBoss ?? 0) + (outcome === 'LOSS' && isUltimatePunishment ? 1 : 0),
+            spankedBoss: (cur.spankedBoss ?? 0) + incSpankBoss,
+            spankedByBoss: (cur.spankedByBoss ?? 0) + incSpankByBoss,
+            ultimateSpankedBoss: (cur.ultimateSpankedBoss ?? 0) + incUltSpankBoss,
+            ultimateSpankedByBoss: (cur.ultimateSpankedByBoss ?? 0) + incUltSpankByBoss,
           },
         };
       });
@@ -1499,6 +1554,15 @@ export default function App() {
       // Immediately log & sync the loss to Google Sheets BEFORE punishment ends so exiting early still updates Sheets
       if (mpRoom.phase === 'PUNISHMENT' && mpRecordedLossRoomRef.current !== mpRoom.code) {
         mpRecordedLossRoomRef.current = mpRoom.code;
+        if (mpRecordedLossStatRoomRef.current !== mpRoom.code) {
+          mpRecordedLossStatRoomRef.current = mpRoom.code;
+          recordOutcomeStats(
+            'mp_pvp',
+            'LOSS',
+            Boolean(mpRoom.settlement.isUltimateDefeat),
+            true,
+          );
+        }
         const recId = `mp_${mpRoom.code}`;
         mpRecordedRoomRef.current = `${mpRoom.code}_LOSS_LOGGED`;
         forceImmediateSyncRef.current = true;
@@ -1564,6 +1628,14 @@ export default function App() {
           (outcome === 'LOSS' || outcome === 'WIN') &&
           mpRoom.endReason === 'HEARTS_DEPLETED' &&
           mpRoom.settlement.targetPunishHits > 0;
+        const isUlt = punished && Boolean(mpRoom.settlement.isUltimateDefeat);
+        if (outcome === 'WIN' && mpRecordedWinStatRoomRef.current !== mpRoom.code) {
+          mpRecordedWinStatRoomRef.current = mpRoom.code;
+          recordOutcomeStats('mp_pvp', 'WIN', isUlt, punished);
+        } else if (outcome === 'LOSS' && mpRecordedLossStatRoomRef.current !== mpRoom.code) {
+          mpRecordedLossStatRoomRef.current = mpRoom.code;
+          recordOutcomeStats('mp_pvp', 'LOSS', isUlt, punished);
+        }
         const lastTaunt = mpRoom.punishLog[mpRoom.punishLog.length - 1];
         const lineupSuffix = mpRoom.loserAllDefeated
           ? `｜排隊打屁股留言：${mpRoom.lineupMessage || '已完成排隊打屁股'}`
@@ -1601,7 +1673,7 @@ export default function App() {
             opponentName: `${oppSlot.name}（連線對手）`,
             result: outcome,
             bankruptPunished: punished,
-            isUltimatePunishment: punished && mpRoom.settlement.isUltimateDefeat,
+            isUltimatePunishment: isUlt,
             heartsRemaining: mySlot.hearts,
             correctCount: mySlot.correctCount,
             cashAfter: mySlot.hearts,
@@ -1611,7 +1683,7 @@ export default function App() {
         }
       }
     }
-  }, [mpRoom, mpSessionUid, myAccountKey, appendHistoryRecord]);
+  }, [mpRoom, mpSessionUid, myAccountKey, appendHistoryRecord, recordOutcomeStats]);
 
   // Dedicated COUNTDOWN -> QUESTION transition (extended ~4.8s so players can view H2H record & previous result)
   useEffect(() => {
@@ -2076,7 +2148,7 @@ export default function App() {
     setActiveAccount(account);
     setSelectedProtagonistId(getProtagonistById(account.selectedProtagonistId).id);
     setPlayerName(account.nickname || account.username);
-    setBossStats(account.bossStats ?? {});
+    setBossStats(normalizeSeparatedBossStats(account.bossStats ?? {}, account.statsSeparatedV2));
     setClearedStageIds(deriveInitialClearedStageIds(account));
     setProtagonistPunishMap(account.protagonistPunishMap ?? {});
     setAllDefeatedCount(Math.max(0, Math.round(account.allDefeatedCount ?? 0)));
@@ -2130,6 +2202,8 @@ export default function App() {
     setShowAllDefeatedScreen(false);
     setDirectMessages([]);
     setDmLoadError(null);
+    setLineupWallEntries([]);
+    setSentLineupWallEntries([]);
     setOpenDmRequest(null);
     void removePresence(mpSessionUid);
     setActiveAccount(null);
@@ -2203,6 +2277,8 @@ export default function App() {
           soundFX.prime();
           mpRecordedRoomRef.current = null;
           mpRecordedLossRoomRef.current = null;
+          mpRecordedWinStatRoomRef.current = null;
+          mpRecordedLossStatRoomRef.current = null;
           mpRecordedH2hRoomRef.current = null;
           mpRecordedPunishSyncRef.current = null;
           mpQuestionAnchorRef.current = null;
@@ -2437,6 +2513,12 @@ export default function App() {
             resolvedDefaultProtagonist;
       const winnerSlot = mpRoom.winnerUid === mpRoom.hostUid ? mpRoom.host : mpRoom.guest;
       const loserSlot = mpRoom.loserUid === mpRoom.hostUid ? mpRoom.host : mpRoom.guest;
+      const loserRole =
+        mpRoom.loserUid === mpRoom.hostUid
+          ? resolvedProtagonists.find((r) => r.id === mpRoom.host.protagonistId) ??
+            resolvedDefaultProtagonist
+          : resolvedProtagonists.find((r) => r.id === mpRoom.guest.protagonistId) ??
+            resolvedDefaultProtagonist;
       const winnerKey =
         mpRoom.winnerUid === mpRoom.hostUid ? mpRoom.hostAccountKey : mpRoom.guestAccountKey;
       const loserKey =
@@ -2475,14 +2557,55 @@ export default function App() {
               const safeMsg =
                 finalMessage.trim() || mpRoom.lineupMessage || LINEUP_PRESET_MESSAGES[0];
               if (winnerKey && loserKey) {
+                const entryId = `${mpRoom.code}_${loserKey}`;
+                const nowTime = Date.now();
+                const wallPayload: LineupWallEntry = {
+                  id: entryId,
+                  roomCode: mpRoom.code,
+                  targetAccountKey: loserKey,
+                  targetName: loserSlot.name,
+                  targetProtagonistId: loserRole.id,
+                  fromAccountKey: winnerKey,
+                  fromName: winnerSlot.name,
+                  fromProtagonistId: winnerRole.id,
+                  message: safeMsg,
+                  createdAtMs: nowTime,
+                };
+                if (isWinner) {
+                  setSentLineupWallEntries((prev) =>
+                    prev.some((e) => e.id === entryId) ? prev : [wallPayload, ...prev],
+                  );
+                } else {
+                  setLineupWallEntries((prev) =>
+                    prev.some((e) => e.id === entryId) ? prev : [wallPayload, ...prev],
+                  );
+                }
                 void recordLineupWallEntry({
                   roomCode: mpRoom.code,
                   targetAccountKey: loserKey,
+                  targetName: loserSlot.name,
+                  targetProtagonistId: loserRole.id,
                   fromAccountKey: winnerKey,
                   fromName: winnerSlot.name,
                   fromProtagonistId: winnerRole.id,
                   message: safeMsg,
                 });
+                if (isWinner || isAutoTakeover) {
+                  const sheetEntry: SheetLineupLogEntry = {
+                    id: entryId,
+                    recordedAt: new Date(nowTime).toLocaleString('zh-TW', { hour12: false }),
+                    roomCode: mpRoom.code,
+                    fromAccountKey: winnerKey,
+                    fromName: winnerSlot.name,
+                    fromProtagonistId: winnerRole.id,
+                    targetAccountKey: loserKey,
+                    targetName: loserSlot.name,
+                    targetProtagonistId: loserRole.id,
+                    message: safeMsg,
+                    createdAtMs: nowTime,
+                  };
+                  void syncLineupLogToRemoteSheet(sheetEntry);
+                }
                 void recordHeadToHeadResult({
                   roomCode: mpRoom.code,
                   accountA: mpRoom.hostAccountKey,
@@ -2512,6 +2635,8 @@ export default function App() {
       const resetRoomClientState = () => {
         mpRecordedRoomRef.current = null;
         mpRecordedLossRoomRef.current = null;
+        mpRecordedWinStatRoomRef.current = null;
+        mpRecordedLossStatRoomRef.current = null;
         mpRecordedH2hRoomRef.current = null;
         mpRecordedPunishSyncRef.current = null;
         mpQuestionAnchorRef.current = null;
@@ -3459,9 +3584,9 @@ export default function App() {
                   isUnlocked && !isSelectedDefeated && !allProtagonistsDefeated;
 
                 const ultimateCount = stats.ultimateSpankedByBoss ?? 0;
-                const normalSpankCount = Math.max(0, stats.spankedByBoss - ultimateCount);
+                const normalSpankCount = stats.spankedByBoss;
                 const hasAnyRecord =
-                  stats.wins > 0 || stats.spankedByBoss > 0 || ultimateCount > 0;
+                  stats.wins > 0 || normalSpankCount > 0 || ultimateCount > 0;
 
                 let statusBadge: { label: string; style: string } | null = null;
                 if (!isUnlocked) {
@@ -3536,10 +3661,10 @@ export default function App() {
                               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono-num text-[10px] font-bold leading-tight tabular-nums">
                                 <span className="text-emerald-300">通關 {stats.wins} 次</span>
                                 <span className="text-rose-300">
-                                  被打屁股 {stats.spankedByBoss} 次
+                                  被打屁股 {normalSpankCount} 次
                                 </span>
                                 <span className="text-fuchsia-300">
-                                  終極懲罰 {ultimateCount} 次
+                                  被終極打屁股 {ultimateCount} 次
                                 </span>
                               </div>
                             )}
@@ -3677,6 +3802,8 @@ export default function App() {
               soundFX.prime();
               mpRecordedRoomRef.current = null;
               mpRecordedLossRoomRef.current = null;
+              mpRecordedWinStatRoomRef.current = null;
+              mpRecordedLossStatRoomRef.current = null;
               mpRecordedH2hRoomRef.current = null;
               mpRecordedPunishSyncRef.current = null;
               mpQuestionAnchorRef.current = null;
@@ -3816,74 +3943,143 @@ export default function App() {
                   accountTotals={{
                     totalWins: activeAccount.totalWins ?? 0,
                     totalLosses: activeAccount.totalLosses ?? 0,
+                    totalSpankedBoss: activeAccount.totalSpankedBoss ?? 0,
+                    totalUltimateSpankedBoss: activeAccount.totalUltimateSpankedBoss ?? 0,
                     totalSpankedByBoss: activeAccount.totalSpankedByBoss ?? 0,
                     totalUltimateSpankedByBoss: activeAccount.totalUltimateSpankedByBoss ?? 0,
                   }}
                 />
               </div>
 
-              {/* Right Column: Record Wall for Lineup Punishment Entries */}
-              <aside className="rounded-2xl border-2 border-fuchsia-400/45 bg-[#162038] p-5 shadow-xl lg:col-span-4">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                  <div>
-                    <h3 className="text-base font-black text-fuchsia-200">
-                      排隊打屁股記錄牆
-                    </h3>
-                    <p className="mt-0.5 text-[11px] text-slate-400">
-                      記錄你在真人連線中被哪位對手送進排隊打屁股與對方的留言
-                    </p>
+              {/* Right Column: Dual Record Walls (Sent Opponents & Received) */}
+              <aside className="space-y-5 lg:col-span-4">
+                {/* Wall 1: Successfully Sent Opponents to Lineup Punishment */}
+                <section className="rounded-2xl border-2 border-emerald-400/45 bg-[#162038] p-5 shadow-xl">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                    <div>
+                      <h3 className="text-base font-black text-emerald-200">
+                        成功送對手進排隊記錄牆
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        記錄你在真人連線成功將哪位對手送進排隊打屁股與你的留言
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-md bg-emerald-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-emerald-200">
+                      {sentLineupWallEntries.length} 則
+                    </span>
                   </div>
-                  <span className="shrink-0 rounded-md bg-fuchsia-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-fuchsia-200">
-                    {lineupWallEntries.length} 則
-                  </span>
-                </div>
 
-                {lineupWallEntries.length === 0 ? (
-                  <div className="py-10 text-center text-xs leading-relaxed text-slate-400">
-                    目前這面牆乾乾淨淨的！尚未在真人連線中被對手送進排隊打屁股，繼續保持喔～
-                  </div>
-                ) : (
-                  <div className="mt-4 space-y-3">
-                    {lineupWallEntries.map((entry) => {
-                      const fromProtag =
-                        resolvedProtagonists.find((r) => r.id === entry.fromProtagonistId) ??
-                        resolvedDefaultProtagonist;
-                      const dateStr = new Date(entry.createdAtMs).toLocaleString('zh-TW', {
-                        month: 'numeric',
-                        day: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        hour12: false,
-                      });
-                      return (
-                        <div
-                          key={entry.id}
-                          className="rounded-xl border border-fuchsia-400/35 bg-[#0E1629] p-3"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <img
-                              src={fromProtag.avatar}
-                              alt={entry.fromName}
-                              referrerPolicy="no-referrer"
-                              className={`h-10 w-8 shrink-0 rounded-md object-cover ring-1 ring-fuchsia-400/60 ${fromProtag.avatarClass}`}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-xs font-black text-white">
-                                被「{entry.fromName}」送進排隊打屁股
-                              </div>
-                              <div className="font-mono-num text-[10px] text-slate-400">
-                                {dateStr} · 房號 #{entry.roomCode}
+                  {sentLineupWallEntries.length === 0 ? (
+                    <div className="py-8 text-center text-xs leading-relaxed text-slate-400">
+                      尚未在真人連線中把對手全部角色打完送進排隊打屁股，快去挑戰贏家紀錄吧！
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {sentLineupWallEntries.map((entry) => {
+                        const targetProtag =
+                          resolvedProtagonists.find((r) => r.id === entry.targetProtagonistId) ??
+                          resolvedDefaultProtagonist;
+                        const dateStr = new Date(entry.createdAtMs).toLocaleString('zh-TW', {
+                          month: 'numeric',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: false,
+                        });
+                        return (
+                          <div
+                            key={entry.id}
+                            className="rounded-xl border border-emerald-400/35 bg-[#0E1629] p-3"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <img
+                                src={targetProtag.avatar}
+                                alt={entry.targetName || '對手'}
+                                referrerPolicy="no-referrer"
+                                className={`h-10 w-8 shrink-0 rounded-md object-cover ring-1 ring-emerald-400/60 ${targetProtag.avatarClass}`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-xs font-black text-white">
+                                  成功送「{entry.targetName || '連線對手'}」進排隊打屁股
+                                </div>
+                                <div className="font-mono-num text-[10px] text-slate-400">
+                                  {dateStr} · 房號 #{entry.roomCode}
+                                </div>
                               </div>
                             </div>
+                            <p className="mt-2 rounded-lg border border-emerald-500/25 bg-emerald-950/30 px-2.5 py-2 text-xs font-bold leading-relaxed text-emerald-100">
+                              留言：「{entry.message}」
+                            </p>
                           </div>
-                          <p className="mt-2 rounded-lg border border-fuchsia-500/25 bg-fuchsia-950/30 px-2.5 py-2 text-xs font-bold leading-relaxed text-fuchsia-100">
-                            「{entry.message}」
-                          </p>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {/* Wall 2: Received Lineup Punishment Entries */}
+                <section className="rounded-2xl border-2 border-fuchsia-400/45 bg-[#162038] p-5 shadow-xl">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                    <div>
+                      <h3 className="text-base font-black text-fuchsia-200">
+                        被送進排隊打屁股記錄牆
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        記錄你在真人連線中被哪位對手送進排隊打屁股與對方的留言
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-md bg-fuchsia-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-fuchsia-200">
+                      {lineupWallEntries.length} 則
+                    </span>
                   </div>
-                )}
+
+                  {lineupWallEntries.length === 0 ? (
+                    <div className="py-8 text-center text-xs leading-relaxed text-slate-400">
+                      目前這面牆乾乾淨淨的！尚未在真人連線中被對手送進排隊打屁股，繼續保持喔～
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {lineupWallEntries.map((entry) => {
+                        const fromProtag =
+                          resolvedProtagonists.find((r) => r.id === entry.fromProtagonistId) ??
+                          resolvedDefaultProtagonist;
+                        const dateStr = new Date(entry.createdAtMs).toLocaleString('zh-TW', {
+                          month: 'numeric',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: false,
+                        });
+                        return (
+                          <div
+                            key={entry.id}
+                            className="rounded-xl border border-fuchsia-400/35 bg-[#0E1629] p-3"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <img
+                                src={fromProtag.avatar}
+                                alt={entry.fromName}
+                                referrerPolicy="no-referrer"
+                                className={`h-10 w-8 shrink-0 rounded-md object-cover ring-1 ring-fuchsia-400/60 ${fromProtag.avatarClass}`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-xs font-black text-white">
+                                  被「{entry.fromName}」送進排隊打屁股
+                                </div>
+                                <div className="font-mono-num text-[10px] text-slate-400">
+                                  {dateStr} · 房號 #{entry.roomCode}
+                                </div>
+                              </div>
+                            </div>
+                            <p className="mt-2 rounded-lg border border-fuchsia-500/25 bg-fuchsia-950/30 px-2.5 py-2 text-xs font-bold leading-relaxed text-fuchsia-100">
+                              「{entry.message}」
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
               </aside>
             </div>
           </div>
@@ -3897,11 +4093,14 @@ export default function App() {
         sheetInfo={sheetInfo}
         sheetPlayers={sheetPlayers}
         sheetMatchLogs={sheetMatchLogs}
+        sheetLineupLogs={sheetLineupLogs}
+        localLineupLogs={localLineupLogs}
         localAccounts={localAccounts}
         onClose={() => setAdminPortalOpen(false)}
         onSheetInfoChange={setSheetInfo}
         onSheetPlayersLoaded={setSheetPlayers}
         onSheetMatchLogsLoaded={setSheetMatchLogs}
+        onSheetLineupLogsLoaded={setSheetLineupLogs}
         onLocalAccountsChange={handleLocalAccountsChange}
         onDeleteAccount={handleDeleteAccount}
         requestSheetConfirm={requestSheetConfirm}

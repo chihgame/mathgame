@@ -2071,6 +2071,8 @@ export async function fetchHeadToHeadSummary(
 export interface LineupWallEntry {
   id: string;
   targetAccountKey: string;
+  targetName?: string;
+  targetProtagonistId?: string;
   fromAccountKey: string;
   fromName: string;
   fromProtagonistId: string;
@@ -2082,6 +2084,8 @@ export interface LineupWallEntry {
 export async function recordLineupWallEntry(params: {
   roomCode: string;
   targetAccountKey: string;
+  targetName?: string;
+  targetProtagonistId?: string;
   fromAccountKey: string;
   fromName: string;
   fromProtagonistId: string;
@@ -2094,6 +2098,9 @@ export async function recordLineupWallEntry(params: {
   const ref = doc(db, 'mp_wall', entryId);
   const safeName = params.fromName.trim().slice(0, 32) || '對手玩家';
   const safeProtagId = params.fromProtagonistId.trim().slice(0, 32) || 'protag_1';
+  const safeTargetName = (params.targetName ?? '').trim().slice(0, 32) || '對手玩家';
+  const safeTargetProtagId =
+    (params.targetProtagonistId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'protag_1';
   const safeMsg = params.message.trim().slice(0, 120) || '全部排隊打屁股完畢，下次再來挑戰吧！';
 
   try {
@@ -2103,6 +2110,8 @@ export async function recordLineupWallEntry(params: {
       tx.set(ref, {
         id: entryId,
         targetAccountKey: params.targetAccountKey,
+        targetName: safeTargetName,
+        targetProtagonistId: safeTargetProtagId,
         fromAccountKey: params.fromAccountKey,
         fromName: safeName,
         fromProtagonistId: safeProtagId,
@@ -2114,6 +2123,8 @@ export async function recordLineupWallEntry(params: {
     return {
       id: entryId,
       targetAccountKey: params.targetAccountKey,
+      targetName: safeTargetName,
+      targetProtagonistId: safeTargetProtagId,
       fromAccountKey: params.fromAccountKey,
       fromName: safeName,
       fromProtagonistId: safeProtagId,
@@ -2124,6 +2135,26 @@ export async function recordLineupWallEntry(params: {
   } catch {
     return null;
   }
+}
+
+function mapWallDoc(docSnap: { id: string; data: () => DocumentData }): LineupWallEntry {
+  const d = docSnap.data();
+  return {
+    id: String(d.id ?? docSnap.id),
+    targetAccountKey: String(d.targetAccountKey ?? ''),
+    targetName: typeof d.targetName === 'string' && d.targetName ? d.targetName : undefined,
+    targetProtagonistId:
+      typeof d.targetProtagonistId === 'string' && d.targetProtagonistId
+        ? d.targetProtagonistId
+        : undefined,
+    fromAccountKey: String(d.fromAccountKey ?? ''),
+    fromName: String(d.fromName ?? '對手玩家'),
+    fromProtagonistId: String(d.fromProtagonistId ?? 'protag_1'),
+    message: String(d.message ?? ''),
+    roomCode: String(d.roomCode ?? ''),
+    createdAtMs:
+      typeof d.createdAt?.toMillis === 'function' ? d.createdAt.toMillis() : Date.now(),
+  };
 }
 
 export function subscribeLineupWall(
@@ -2144,18 +2175,7 @@ export function subscribeLineupWall(
     (snapshot) => {
       const rows: LineupWallEntry[] = [];
       snapshot.forEach((docSnap) => {
-        const d = docSnap.data();
-        rows.push({
-          id: String(d.id ?? docSnap.id),
-          targetAccountKey: String(d.targetAccountKey ?? ''),
-          fromAccountKey: String(d.fromAccountKey ?? ''),
-          fromName: String(d.fromName ?? '對手玩家'),
-          fromProtagonistId: String(d.fromProtagonistId ?? 'protag_1'),
-          message: String(d.message ?? ''),
-          roomCode: String(d.roomCode ?? ''),
-          createdAtMs:
-            typeof d.createdAt?.toMillis === 'function' ? d.createdAt.toMillis() : Date.now(),
-        });
+        rows.push(mapWallDoc(docSnap));
       });
       rows.sort((a, b) => b.createdAtMs - a.createdAtMs);
       onUpdate(rows);
@@ -2166,3 +2186,31 @@ export function subscribeLineupWall(
   );
 }
 
+export function subscribeSentLineupWall(
+  fromAccountKey: string,
+  onUpdate: (entries: LineupWallEntry[]) => void,
+): Unsubscribe {
+  if (!fromAccountKey) {
+    onUpdate([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'mp_wall'),
+    where('fromAccountKey', '==', fromAccountKey),
+    limit(40),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows: LineupWallEntry[] = [];
+      snapshot.forEach((docSnap) => {
+        rows.push(mapWallDoc(docSnap));
+      });
+      rows.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onUpdate(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'mp_wall');
+    },
+  );
+}

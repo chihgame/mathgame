@@ -536,12 +536,14 @@ service cloud.firestore {
           'fromProtagonistId', 'message', 'roomCode', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'id', 'targetAccountKey', 'fromAccountKey', 'fromName',
-          'fromProtagonistId', 'message', 'roomCode', 'createdAt'
+          'id', 'targetAccountKey', 'targetName', 'targetProtagonistId',
+          'fromAccountKey', 'fromName', 'fromProtagonistId', 'message', 'roomCode', 'createdAt'
         ])
         && data.id == entryId
         && isValidWallEntryId(data.id)
         && isValidAccountKey(data.targetAccountKey)
+        && (!('targetName' in data) || (data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 32))
+        && (!('targetProtagonistId' in data) || data.targetProtagonistId == '' || isValidProtagonistId(data.targetProtagonistId))
         && isValidAccountKey(data.fromAccountKey)
         && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 32
         && isValidProtagonistId(data.fromProtagonistId)
@@ -553,7 +555,8 @@ service cloud.firestore {
     // Collection 7: Immutable lineup punishment record wall entries (zero PII)
     match /mp_wall/{entryId} {
       allow get: if isValidWallEntryId(entryId);
-      allow list: if isValidAccountKey(existing().targetAccountKey);
+      allow list: if isValidAccountKey(existing().targetAccountKey)
+        || isValidAccountKey(existing().fromAccountKey);
 
       allow create: if isValidWallEntryId(entryId)
         && isValidWallEntry(incoming(), entryId)

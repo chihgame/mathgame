@@ -8,16 +8,19 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  DEFAULT_LINEUP_LOG_TAB_NAME,
   EDUCATION_LEVELS,
   GENDER_OPTIONS,
   STUDY_STATUSES,
   type PlayerAccountRecord,
+  type SheetLineupLogEntry,
   type SheetMatchLogEntry,
 } from '../utils/googleSheetsSync';
 
 interface StatisticsDashboardProps {
   players: PlayerAccountRecord[];
   matchLogs: SheetMatchLogEntry[];
+  lineupLogs?: SheetLineupLogEntry[];
   sourceLabel: string;
 }
 
@@ -74,6 +77,7 @@ function calcWinRate(wins: number, losses: number): string {
 export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
   players,
   matchLogs,
+  lineupLogs = [],
   sourceLabel,
 }) => {
   const summary = useMemo(() => {
@@ -179,19 +183,19 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
 
         <div className="rounded-2xl border border-slate-700/80 bg-[#0E1629] p-5">
           <div className="flex items-center justify-between text-xs font-bold text-slate-400">
-            <span>懲罰累計統計</span>
+            <span>懲罰累計統計（一般 / 終極分開）</span>
             <Award className="h-4 w-4 text-rose-400" />
           </div>
-          <div className="mt-2 flex items-baseline gap-3 font-mono-num text-2xl font-black">
+          <div className="mt-2 flex items-baseline gap-3 font-mono-num text-xl font-black">
             <span className="text-emerald-400">打 {summary.overall.totalSpankedBoss}</span>
-            <span className="text-rose-400">挨 {summary.overall.totalSpankedByBoss}</span>
+            <span className="text-rose-400">被打 {summary.overall.totalSpankedByBoss}</span>
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            含終極懲罰：打{' '}
+            終極打屁股：打{' '}
             <span className="font-mono-num font-bold text-amber-300">
               {summary.overall.totalUltimateSpankedBoss}
             </span>{' '}
-            / 遭{' '}
+            / 被打{' '}
             <span className="font-mono-num font-bold text-fuchsia-300">
               {summary.overall.totalUltimateSpankedByBoss}
             </span>{' '}
@@ -256,7 +260,7 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                     </div>
                   </div>
                   <div className="rounded-lg bg-[#162038] p-2.5">
-                    <div className="text-slate-400">打 / 挨屁股</div>
+                    <div className="text-slate-400">一般打 / 一般被打</div>
                     <div className="mt-0.5 font-mono-num text-sm font-black">
                       <span className="text-emerald-400">{g.totalSpankedBoss}</span>
                       <span className="mx-1 text-slate-500">/</span>
@@ -371,7 +375,8 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                   <th className="py-2 px-2 font-bold">就學狀態</th>
                   <th className="py-2 px-2 font-bold">性別</th>
                   <th className="py-2 px-2 text-right font-bold">通關 / 失敗（通關率）</th>
-                  <th className="py-2 px-2 text-right font-bold">一般受罰 / 終極懲罰</th>
+                  <th className="py-2 px-2 text-right font-bold">打 / 終極打</th>
+                  <th className="py-2 px-2 text-right font-bold">一般被打 / 被終極打</th>
                   <th className="py-2 px-2 text-right font-bold">最高關卡</th>
                   <th className="py-2 pl-2 text-right font-bold">全員失敗次數</th>
                 </tr>
@@ -404,6 +409,11 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                       <td className="py-2.5 px-2 text-slate-300">{p.gender}</td>
                       <td className="py-2.5 px-2 text-right font-mono-num text-slate-200">
                         {p.totalWins}勝 {p.totalLosses}敗 ({calcWinRate(p.totalWins, p.totalLosses)})
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono-num">
+                        <span className="text-emerald-400">{p.totalSpankedBoss}</span>
+                        <span className="mx-1 text-slate-500">/</span>
+                        <span className="text-amber-300">{p.totalUltimateSpankedBoss ?? 0}</span>
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono-num">
                         <span className="text-rose-400">{p.totalSpankedByBoss}</span>
@@ -528,6 +538,60 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                   </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Lineup Punishment Log Table */}
+      <section className="rounded-2xl border border-fuchsia-500/40 bg-[#0E1629] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2">
+            <Award className="h-4 w-4 text-fuchsia-400" />
+            <h3 className="text-base font-black text-white">
+              排隊打屁股紀錄（對應分頁：{DEFAULT_LINEUP_LOG_TAB_NAME}）
+            </h3>
+          </div>
+          <span className="text-xs text-slate-400">共 {lineupLogs.length} 筆排隊打屁股紀錄</span>
+        </div>
+
+        {lineupLogs.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-400">
+            尚無排隊打屁股紀錄，當玩家在真人連線把對手送進排隊打屁股後，會自動記錄於此並同步至「{DEFAULT_LINEUP_LOG_TAB_NAME}」分頁。
+          </div>
+        ) : (
+          <div className="mt-3 max-h-96 overflow-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 bg-[#0E1629]">
+                <tr className="border-b border-slate-800 text-slate-400">
+                  <th className="py-2 pr-3 font-bold">紀錄時間</th>
+                  <th className="py-2 px-2 font-bold">房號</th>
+                  <th className="py-2 px-2 font-bold">執行者</th>
+                  <th className="py-2 px-2 font-bold">被送進排隊的玩家</th>
+                  <th className="py-2 pl-2 font-bold">懲罰留言</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {lineupLogs.slice(0, 100).map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-800/40">
+                    <td className="whitespace-nowrap py-2.5 pr-3 font-mono-num text-[11px] text-slate-400">
+                      {log.recordedAt || '—'}
+                    </td>
+                    <td className="whitespace-nowrap py-2.5 px-2 font-mono-num text-[11px] text-amber-300">
+                      #{log.roomCode || '—'}
+                    </td>
+                    <td className="py-2.5 px-2 font-bold text-emerald-300">
+                      {log.fromName || '—'}
+                    </td>
+                    <td className="py-2.5 px-2 font-bold text-fuchsia-300">
+                      {log.targetName || '（未記錄暱稱）'}
+                    </td>
+                    <td className="min-w-[200px] max-w-md whitespace-normal py-2.5 pl-2 text-[11px] leading-relaxed text-slate-200">
+                      {log.message || '—'}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

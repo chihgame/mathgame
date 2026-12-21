@@ -19,15 +19,18 @@ import {
 } from 'lucide-react';
 import {
   APPS_SCRIPT_TEMPLATE,
+  DEFAULT_LINEUP_LOG_TAB_NAME,
   DEFAULT_MATCH_LOG_TAB_NAME,
   OWNER_ADMIN_EMAIL,
   type PlayerAccountRecord,
   type SheetConnectionInfo,
+  type SheetLineupLogEntry,
   type SheetMatchLogEntry,
   createStatsSpreadsheet,
   deletePlayerFromRemoteSheet,
   deleteSheetPlayer,
   exportPlayersToCsv,
+  fetchAllSheetLineupLogs,
   fetchAllSheetMatchLogs,
   fetchAllSheetPlayers,
   getCachedGoogleAccessToken,
@@ -35,6 +38,7 @@ import {
   getPlayerSyncEndpointDiagnostics,
   getSpreadsheetMetadata,
   isAuthorizedOwnerEmail,
+  mergeLineupLogs,
   mergeMatchLogs,
   mergePlayerLists,
   parseSpreadsheetId,
@@ -43,6 +47,7 @@ import {
   signInWithGoogleSheets,
   signOutGoogleSheets,
   testRemoteAppsScriptConnection,
+  upsertLineupLogsToSheet,
   upsertMatchLogsToSheet,
   upsertPlayersToSheet,
 } from '../utils/googleSheetsSync';
@@ -56,11 +61,14 @@ interface AdminPortalModalProps {
   sheetInfo: SheetConnectionInfo | null;
   sheetPlayers: PlayerAccountRecord[];
   sheetMatchLogs: SheetMatchLogEntry[];
+  sheetLineupLogs?: SheetLineupLogEntry[];
+  localLineupLogs?: SheetLineupLogEntry[];
   localAccounts: PlayerAccountRecord[];
   onClose: () => void;
   onSheetInfoChange: (info: SheetConnectionInfo | null) => void;
   onSheetPlayersLoaded: (players: PlayerAccountRecord[]) => void;
   onSheetMatchLogsLoaded: (logs: SheetMatchLogEntry[]) => void;
+  onSheetLineupLogsLoaded?: (logs: SheetLineupLogEntry[]) => void;
   onLocalAccountsChange?: (accounts: PlayerAccountRecord[]) => void;
   onDeleteAccount?: (username: string) => void;
   requestSheetConfirm: (req: SheetConfirmRequest) => void;
@@ -73,11 +81,14 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   sheetInfo,
   sheetPlayers,
   sheetMatchLogs,
+  sheetLineupLogs = [],
+  localLineupLogs = [],
   localAccounts,
   onClose,
   onSheetInfoChange,
   onSheetPlayersLoaded,
   onSheetMatchLogsLoaded,
+  onSheetLineupLogsLoaded,
   onLocalAccountsChange,
   onDeleteAccount,
   requestSheetConfirm,
@@ -108,6 +119,10 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     () => mergeMatchLogs(sheetMatchLogs, localAccounts),
     [sheetMatchLogs, localAccounts],
   );
+  const mergedLineupLogs = useMemo(
+    () => mergeLineupLogs(sheetLineupLogs, localLineupLogs),
+    [sheetLineupLogs, localLineupLogs],
+  );
 
   if (!open) return null;
 
@@ -130,14 +145,16 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           saveLastSheetLink(refreshedInfo);
           onSheetInfoChange(refreshedInfo);
         }
-        const [rows, logs] = await Promise.all([
+        const [rows, logs, lineups] = await Promise.all([
           fetchAllSheetPlayers(accessToken, refreshedInfo.spreadsheetId, refreshedInfo.sheetName),
           fetchAllSheetMatchLogs(accessToken, refreshedInfo.spreadsheetId),
+          fetchAllSheetLineupLogs(accessToken, refreshedInfo.spreadsheetId),
         ]);
         onSheetPlayersLoaded(rows);
         onSheetMatchLogsLoaded(logs);
+        onSheetLineupLogsLoaded?.(lineups);
         setStatusMsg(
-          `已登入管理員並載入試算表「${refreshedInfo.title}」（${rows.length} 位玩家、${logs.length} 筆對戰紀錄）。`,
+          `已登入管理員並載入試算表「${refreshedInfo.title}」（${rows.length} 位玩家、${logs.length} 筆對戰紀錄、${lineups.length} 筆排隊紀錄）。`,
         );
       } else {
         setStatusMsg('管理員驗證成功！請連接現有試算表或一鍵建立新的玩家統計比較表。');
@@ -171,17 +188,19 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     setBusy(true);
     try {
       const info = await getSpreadsheetMetadata(token, parsedId);
-      const [rows, logs] = await Promise.all([
+      const [rows, logs, lineups] = await Promise.all([
         fetchAllSheetPlayers(token, info.spreadsheetId, info.sheetName),
         fetchAllSheetMatchLogs(token, info.spreadsheetId),
+        fetchAllSheetLineupLogs(token, info.spreadsheetId),
       ]);
       saveLastSheetLink(info);
       onSheetInfoChange(info);
       onSheetPlayersLoaded(rows);
       onSheetMatchLogsLoaded(logs);
+      onSheetLineupLogsLoaded?.(lineups);
       setSheetInput(info.spreadsheetId);
       setStatusMsg(
-        `已成功連接試算表「${info.title}」，讀取 ${rows.length} 位玩家資料與 ${logs.length} 筆對戰／懲罰紀錄。`,
+        `已成功連接試算表「${info.title}」，讀取 ${rows.length} 位玩家、${logs.length} 筆對戰紀錄與 ${lineups.length} 筆排隊打屁股紀錄。`,
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '連接試算表失敗。');
@@ -201,12 +220,12 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     const cleanTitle = newSheetTitle.trim() || '數學挑戰王－玩家統計比較表';
     requestSheetConfirm({
       title: '確認建立玩家統計專用 Google 試算表',
-      description: '將建立一份含「玩家統計比較」與「對戰與懲罰紀錄（含被誰打屁股明細）」雙分頁的乾淨試算表（不含密碼雜湊）。',
+      description: '將建立一份含「玩家統計比較」、「對戰與懲罰紀錄」與「排隊打屁股紀錄」三分頁的乾淨試算表（不含密碼雜湊）。',
       actionButtonLabel: '確認建立試算表',
       details: [
         { label: '試算表名稱', value: cleanTitle },
-        { label: '工作表分頁', value: `玩家統計比較 ／ ${DEFAULT_MATCH_LOG_TAB_NAME}` },
-        { label: '包含欄位', value: '玩家比較欄位（含終極打／挨次數）＋ 每次對戰對手、勝負、是否為終極懲罰、打／被誰打屁股明細' },
+        { label: '工作表分頁', value: `玩家統計比較 ／ ${DEFAULT_MATCH_LOG_TAB_NAME} ／ ${DEFAULT_LINEUP_LOG_TAB_NAME}` },
+        { label: '包含欄位', value: '打屁股／被打屁股／終極打屁股／被終極打屁股分開統計＋每場對戰明細＋排隊打屁股留言紀錄' },
       ],
       onConfirm: async () => {
         const freshToken = getCachedGoogleAccessToken();
@@ -216,8 +235,9 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         onSheetInfoChange(created);
         onSheetPlayersLoaded([]);
         onSheetMatchLogsLoaded([]);
+        onSheetLineupLogsLoaded?.([]);
         setSheetInput(created.spreadsheetId);
-        setStatusMsg(`已成功建立雙分頁試算表「${created.title}」！`);
+        setStatusMsg(`已成功建立三分頁試算表「${created.title}」！`);
       },
     });
   };
@@ -234,14 +254,16 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         saveLastSheetLink(refreshedInfo);
         onSheetInfoChange(refreshedInfo);
       }
-      const [rows, logs] = await Promise.all([
+      const [rows, logs, lineups] = await Promise.all([
         fetchAllSheetPlayers(token, refreshedInfo.spreadsheetId, refreshedInfo.sheetName),
         fetchAllSheetMatchLogs(token, refreshedInfo.spreadsheetId),
+        fetchAllSheetLineupLogs(token, refreshedInfo.spreadsheetId),
       ]);
       onSheetPlayersLoaded(rows);
       onSheetMatchLogsLoaded(logs);
+      onSheetLineupLogsLoaded?.(lineups);
       setStatusMsg(
-        `已從 Google 試算表重新讀取 ${rows.length} 位玩家與 ${logs.length} 筆對戰懲罰紀錄。`,
+        `已從 Google 試算表重新讀取 ${rows.length} 位玩家、${logs.length} 筆對戰紀錄與 ${lineups.length} 筆排隊打屁股紀錄。`,
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '重新讀取失敗。');
@@ -272,7 +294,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       details: [
         { label: '玩家統計分頁', value: `${sheetInfo.title}（${sheetInfo.sheetName}）` },
         { label: '對戰明細分頁', value: `${DEFAULT_MATCH_LOG_TAB_NAME}（本機待寫入 ${localMatchCount} 筆對戰）` },
-        { label: '新增資訊', value: '每場關主老師、過關／失敗結果、懲罰類型（打屁股／終極打屁股）與剩餘愛心數' },
+        { label: '排隊紀錄分頁', value: `${DEFAULT_LINEUP_LOG_TAB_NAME}（待同步 ${mergedLineupLogs.length} 筆排隊打屁股紀錄）` },
       ],
       onConfirm: async () => {
         const freshToken = getCachedGoogleAccessToken();
@@ -288,10 +310,16 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           sheetInfo.spreadsheetId,
           localAccounts,
         );
+        const updatedLineups = await upsertLineupLogsToSheet(
+          freshToken,
+          sheetInfo.spreadsheetId,
+          mergedLineupLogs,
+        );
         onSheetPlayersLoaded(updatedRows);
         onSheetMatchLogsLoaded(updatedLogs);
+        onSheetLineupLogsLoaded?.(updatedLineups);
         setStatusMsg(
-          `已成功同步 ${updatedRows.length} 位玩家統計與 ${updatedLogs.length} 筆對戰／打屁股明細至 Google 試算表！`,
+          `已成功同步 ${updatedRows.length} 位玩家統計、${updatedLogs.length} 筆對戰明細與 ${updatedLineups.length} 筆排隊打屁股紀錄至 Google 試算表！`,
         );
       },
     });
@@ -772,6 +800,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
               <StatisticsDashboard
                 players={mergedPlayers}
                 matchLogs={mergedMatchLogs}
+                lineupLogs={mergedLineupLogs}
                 sourceLabel={
                   sheetInfo
                     ? `目前顯示：Google 試算表「${sheetInfo.title}」＋ 本機玩家資料`
