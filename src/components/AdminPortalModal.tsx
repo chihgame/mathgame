@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
   Link2,
   LogOut,
@@ -51,6 +52,8 @@ import {
   upsertMatchLogsToSheet,
   upsertPlayersToSheet,
 } from '../utils/googleSheetsSync';
+import type { AllAssetOverrides } from '../utils/customAssets';
+import { PlayerInspectorModal } from './PlayerInspectorModal';
 import type { SheetConfirmRequest } from './SheetConfirmModal';
 import { StatisticsDashboard } from './StatisticsDashboard';
 
@@ -64,6 +67,9 @@ interface AdminPortalModalProps {
   sheetLineupLogs?: SheetLineupLogEntry[];
   localLineupLogs?: SheetLineupLogEntry[];
   localAccounts: PlayerAccountRecord[];
+  assetOverrides?: AllAssetOverrides;
+  autoOpenInspector?: boolean;
+  onAutoOpenInspectorHandled?: () => void;
   onClose: () => void;
   onSheetInfoChange: (info: SheetConnectionInfo | null) => void;
   onSheetPlayersLoaded: (players: PlayerAccountRecord[]) => void;
@@ -84,6 +90,9 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   sheetLineupLogs = [],
   localLineupLogs = [],
   localAccounts,
+  assetOverrides = {},
+  autoOpenInspector = false,
+  onAutoOpenInspectorHandled,
   onClose,
   onSheetInfoChange,
   onSheetPlayersLoaded,
@@ -101,6 +110,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [copiedScript, setCopiedScript] = useState<boolean>(false);
   const [showCrossDeviceGuide, setShowCrossDeviceGuide] = useState<boolean>(false);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
+  const [inspectedUsername, setInspectedUsername] = useState<string | null>(null);
   const endpointDiag = getPlayerSyncEndpointDiagnostics();
 
   const tokenReady = hasGoogleToken || Boolean(getCachedGoogleAccessToken());
@@ -123,6 +134,14 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     () => mergeLineupLogs(sheetLineupLogs, localLineupLogs),
     [sheetLineupLogs, localLineupLogs],
   );
+
+  React.useEffect(() => {
+    if (open && autoOpenInspector && isOwnerVerified) {
+      setInspectedUsername(mergedPlayers[0]?.username ?? null);
+      setInspectorOpen(true);
+      onAutoOpenInspectorHandled?.();
+    }
+  }, [open, autoOpenInspector, isOwnerVerified, mergedPlayers, onAutoOpenInspectorHandled]);
 
   if (!open) return null;
 
@@ -682,14 +701,31 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
               {/* Account Management & Deletion */}
               <div className="rounded-2xl border border-slate-700/80 bg-[#162038] p-5">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
                   <div className="flex items-center gap-2">
                     <Users className="h-5 w-5 text-amber-400" />
                     <h3 className="text-base font-black text-white">
-                      玩家帳號管理（刪除測試／多餘帳號）
+                      玩家帳號管理（唯讀檢視／刪除測試帳號）
                     </h3>
                   </div>
-                  <span className="text-xs text-slate-400">共 {mergedPlayers.length} 個帳號（本機 {localAccounts.length} / 試算表 {sheetPlayers.length}）</span>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {mergedPlayers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInspectedUsername(mergedPlayers[0].username);
+                          setInspectorOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-500/20 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-500/30"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>開啟玩家首頁／紀錄檢視器</span>
+                      </button>
+                    )}
+                    <span className="text-xs text-slate-400">
+                      共 {mergedPlayers.length} 個帳號（本機 {localAccounts.length} / 試算表 {sheetPlayers.length}）
+                    </span>
+                  </div>
                 </div>
 
                 {mergedPlayers.length === 0 ? (
@@ -726,65 +762,78 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                               {acc.educationLevel} · {acc.studyStatus} · {acc.gender} · 最高第 {acc.highestUnlockedStage} 關 · 全員失敗 {acc.allDefeatedCount ?? 0} 次
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              requestSheetConfirm({
-                                title: `確認刪除玩家帳號「${acc.username}」`,
-                                description: `將從本機儲存${isInSheet ? '及 Google 試算表' : ''}中移除該帳號與相關紀錄。`,
-                                actionButtonLabel: '確認徹底刪除',
-                                details: [
-                                  { label: '玩家帳號', value: acc.username },
-                                  { label: '玩家暱稱', value: acc.nickname },
-                                  {
-                                    label: '儲存位置',
-                                    value:
-                                      isInLocal && isInSheet
-                                        ? '本機儲存 ＋ Google 試算表'
-                                        : isInLocal
-                                          ? '本機儲存'
-                                          : 'Google 試算表',
-                                  },
-                                ],
-                                onConfirm: async () => {
-                                  if (isInLocal) {
-                                    const nextAccounts = localAccounts.filter(
-                                      (a) => a.username.toLowerCase() !== acc.username.toLowerCase(),
-                                    );
-                                    onLocalAccountsChange?.(nextAccounts);
-                                  }
-                                  onDeleteAccount?.(acc.username);
-
-                                  if (isInSheet) {
-                                    const token = getCachedGoogleAccessToken();
-                                    if (token && sheetInfo) {
-                                      try {
-                                        await deleteSheetPlayer(
-                                          token,
-                                          sheetInfo.spreadsheetId,
-                                          sheetInfo.sheetName,
-                                          acc.username,
-                                        );
-                                      } catch (err) {
-                                        console.warn('Failed to delete from Google Sheet API:', err);
-                                      }
-                                    }
-                                    void deletePlayerFromRemoteSheet(acc.username);
-                                    onSheetPlayersLoaded(
-                                      sheetPlayers.filter(
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedUsername(acc.username);
+                                setInspectorOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-bold text-sky-200 hover:bg-sky-500/25"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>檢視首頁/紀錄</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                requestSheetConfirm({
+                                  title: `確認刪除玩家帳號「${acc.username}」`,
+                                  description: `將從本機儲存${isInSheet ? '及 Google 試算表' : ''}中移除該帳號與相關紀錄。`,
+                                  actionButtonLabel: '確認徹底刪除',
+                                  details: [
+                                    { label: '玩家帳號', value: acc.username },
+                                    { label: '玩家暱稱', value: acc.nickname },
+                                    {
+                                      label: '儲存位置',
+                                      value:
+                                        isInLocal && isInSheet
+                                          ? '本機儲存 ＋ Google 試算表'
+                                          : isInLocal
+                                            ? '本機儲存'
+                                            : 'Google 試算表',
+                                    },
+                                  ],
+                                  onConfirm: async () => {
+                                    if (isInLocal) {
+                                      const nextAccounts = localAccounts.filter(
                                         (a) => a.username.toLowerCase() !== acc.username.toLowerCase(),
-                                      ),
-                                    );
-                                  }
-                                  setStatusMsg(`已成功刪除玩家帳號「${acc.username}」。`);
-                                },
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 font-bold text-rose-200 hover:bg-rose-500/25"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>刪除帳號</span>
-                          </button>
+                                      );
+                                      onLocalAccountsChange?.(nextAccounts);
+                                    }
+                                    onDeleteAccount?.(acc.username);
+
+                                    if (isInSheet) {
+                                      const token = getCachedGoogleAccessToken();
+                                      if (token && sheetInfo) {
+                                        try {
+                                          await deleteSheetPlayer(
+                                            token,
+                                            sheetInfo.spreadsheetId,
+                                            sheetInfo.sheetName,
+                                            acc.username,
+                                          );
+                                        } catch (err) {
+                                          console.warn('Failed to delete from Google Sheet API:', err);
+                                        }
+                                      }
+                                      void deletePlayerFromRemoteSheet(acc.username);
+                                      onSheetPlayersLoaded(
+                                        sheetPlayers.filter(
+                                          (a) => a.username.toLowerCase() !== acc.username.toLowerCase(),
+                                        ),
+                                      );
+                                    }
+                                    setStatusMsg(`已成功刪除玩家帳號「${acc.username}」。`);
+                                  },
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 font-bold text-rose-200 hover:bg-rose-500/25"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>刪除帳號</span>
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -815,6 +864,17 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           )}
         </div>
       </div>
+
+      {isOwnerVerified && (
+        <PlayerInspectorModal
+          open={inspectorOpen}
+          players={mergedPlayers}
+          initialUsername={inspectedUsername}
+          lineupLogs={mergedLineupLogs}
+          assetOverrides={assetOverrides}
+          onClose={() => setInspectorOpen(false)}
+        />
+      )}
     </div>
   );
 };

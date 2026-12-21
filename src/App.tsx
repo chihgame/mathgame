@@ -437,6 +437,7 @@ export default function App() {
 
   // Admin portal & Google Sheet states
   const [adminPortalOpen, setAdminPortalOpen] = useState<boolean>(false);
+  const [autoOpenInspector, setAutoOpenInspector] = useState<boolean>(false);
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [hasGoogleToken, setHasGoogleToken] = useState<boolean>(false);
   const [sheetInfo, setSheetInfo] = useState<SheetConnectionInfo | null>(() => loadLastSheetLink());
@@ -2648,8 +2649,22 @@ export default function App() {
         mpRecordedWrongKeysRef.current.clear();
       };
 
+      const canUseRematchProtagonist = (protagId: string) => {
+        if (!protagId) return false;
+        if ((protagonistPunishMap[protagId] ?? 'NORMAL') !== 'NORMAL') return false;
+        if (outcome === 'LOSS' && protagId === mySlot.protagonistId) {
+          const hasOtherAvailable = PROTAGONIST_ROLES.some(
+            (r) =>
+              r.id !== mySlot.protagonistId &&
+              (protagonistPunishMap[r.id] ?? 'NORMAL') === 'NORMAL',
+          );
+          if (hasOtherAvailable) return false;
+        }
+        return true;
+      };
+
       const handleRequestRematch = async (protagId: string) => {
-        if (mpRematchBusy || allProtagonistsDefeated) return;
+        if (mpRematchBusy || allProtagonistsDefeated || !canUseRematchProtagonist(protagId)) return;
         setMpRematchBusy(true);
         try {
           const oldCode = mpRoom.code;
@@ -2687,7 +2702,7 @@ export default function App() {
       };
 
       const handleJoinRematch = async (targetRoomCode: string, protagId: string) => {
-        if (mpRematchBusy || allProtagonistsDefeated) return;
+        if (mpRematchBusy || allProtagonistsDefeated || !canUseRematchProtagonist(protagId)) return;
         setMpRematchBusy(true);
         try {
           const joined = await joinMatchRoom({
@@ -2721,6 +2736,7 @@ export default function App() {
               myName: mySlot.name,
               myAvatar: myRole.avatar,
               myAvatarClass: myRole.avatarClass,
+              myProtagonistId: mySlot.protagonistId,
               myHearts: mySlot.hearts,
               myCorrect: mySlot.correctCount,
               oppName: oppSlot.name,
@@ -3844,7 +3860,14 @@ export default function App() {
             onResetCharacter={handleResetCharacterAssets}
             onResetAllOverrides={handleResetAllAssetOverrides}
             onResetAllState={handleResetAllState}
-            onOpenAdminPortal={() => setAdminPortalOpen(true)}
+            onOpenAdminPortal={() => {
+              setAutoOpenInspector(false);
+              setAdminPortalOpen(true);
+            }}
+            onOpenPlayerInspector={() => {
+              setAutoOpenInspector(true);
+              setAdminPortalOpen(true);
+            }}
           />
         )}
 
@@ -4022,10 +4045,10 @@ export default function App() {
                   <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <div>
                       <h3 className="text-base font-black text-fuchsia-200">
-                        排隊打屁股蓋章本
+                        排隊打屁股羞恥蓋章本
                       </h3>
                       <p className="mt-0.5 text-[11px] text-slate-400">
-                        收集你在真人連線中被哪位對手請去排隊打屁股蓋下的章與留言
+                        偷偷收藏被對手送進排隊打屁股時，讓人臉紅心跳的羞恥小章與留言
                       </p>
                     </div>
                     <span className="shrink-0 rounded-md bg-fuchsia-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-fuchsia-200">
@@ -4035,7 +4058,7 @@ export default function App() {
 
                   {lineupWallEntries.length === 0 ? (
                     <div className="py-8 text-center text-xs leading-relaxed text-slate-400">
-                      目前這本蓋章本乾乾淨淨的！還沒被對手蓋過排隊打屁股印章，繼續保持喔～
+                      這本羞恥蓋章本目前乾乾淨淨的！還沒被對手蓋過排隊打屁股小章，繼續保持喔～
                     </div>
                   ) : (
                     <div className="mt-4 space-y-3">
@@ -4064,7 +4087,7 @@ export default function App() {
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="truncate text-xs font-black text-white">
-                                  被「{entry.fromName}」送進排隊打屁股
+                                  被「{entry.fromName}」羞羞送進排隊打屁股
                                 </div>
                                 <div className="font-mono-num text-[10px] text-slate-400">
                                   {dateStr} · 房號 #{entry.roomCode}
@@ -4096,7 +4119,13 @@ export default function App() {
         sheetLineupLogs={sheetLineupLogs}
         localLineupLogs={localLineupLogs}
         localAccounts={localAccounts}
-        onClose={() => setAdminPortalOpen(false)}
+        assetOverrides={assetOverrides}
+        autoOpenInspector={autoOpenInspector}
+        onAutoOpenInspectorHandled={() => setAutoOpenInspector(false)}
+        onClose={() => {
+          setAutoOpenInspector(false);
+          setAdminPortalOpen(false);
+        }}
         onSheetInfoChange={setSheetInfo}
         onSheetPlayersLoaded={setSheetPlayers}
         onSheetMatchLogsLoaded={setSheetMatchLogs}

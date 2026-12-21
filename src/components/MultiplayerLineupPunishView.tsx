@@ -7,7 +7,7 @@ import { soundFX } from '../utils/sound';
 export const LINEUP_PRESET_MESSAGES = [
   '全部主角都排隊被打屁股囉，下次再來挑戰吧♪',
   '一字排開挨打的樣子真難忘，記得多練練心算喔！',
-  '這場對決我全收下囉～幫你在蓋章本蓋上一個可愛印章♪',
+  '這場對決我全收下囉～幫你在羞恥蓋章本蓋上一個可愛小章♪',
   '六位主角通通打完一輪，下次記得選好角色再來複仇♪',
 ];
 
@@ -167,7 +167,7 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
 
   const displayedMessage = isWinner
     ? customMessage.trim() || syncedMessage || selectedPreset
-    : syncedMessage || '勝方正在輸入要蓋進你排隊打屁股蓋章本的留言⋯⋯';
+    : syncedMessage || '勝方正在害羞偷寫要蓋進你排隊打屁股羞恥蓋章本的留言⋯⋯';
 
   return (
     <div className={`mx-auto max-w-6xl px-4 py-6 ${shaking ? 'animate-comic-shake' : ''}`}>
@@ -201,7 +201,7 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
           </h2>
           <p className="mt-2 text-xs text-slate-200 sm:text-sm">
             {allHit
-              ? '全員 6 位主角都已依序被打過屁股，這段留言將永久收進對方的「排隊打屁股蓋章本」裡！'
+              ? '全員 6 位主角都已依序被打過屁股，這段讓人臉紅的小留言將收進對方的「排隊打屁股羞恥蓋章本」裡！'
               : `目前排隊進度：${clampedHits} / ${totalSlots} 位 · ${
                   isAutoTakeover
                     ? '操作逾時，系統正在自動完成剩餘步驟'
@@ -229,7 +229,7 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
                 <div className="truncate text-lg font-black text-white">{winnerName}</div>
                 <div className="mt-1 inline-flex items-center gap-1 rounded-md bg-slate-800/90 px-2 py-0.5 text-[11px] font-bold text-slate-200">
                   <MessageSquareQuote className="h-3.5 w-3.5 text-amber-300" />
-                  <span>蓋章本專屬留言</span>
+                  <span>羞恥蓋章本留言</span>
                 </div>
               </div>
             </div>
@@ -238,7 +238,7 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
               {isWinner ? (
                 <>
                   <label htmlFor="lineup-wall-message" className="text-xs font-black text-amber-300">
-                    寫進「{loserName}」排隊打屁股蓋章本的一句話（留空將使用下方選取的預設留言）
+                    寫進「{loserName}」排隊打屁股羞恥蓋章本的一句話（留空將使用下方選取的預設留言）
                   </label>
                   <input
                     id="lineup-wall-message"
@@ -246,7 +246,7 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
                     maxLength={80}
                     value={customMessage}
                     onChange={(e) => setCustomMessage(e.target.value)}
-                    placeholder="輸入你想蓋進對方排隊打屁股蓋章本的可愛紀念留言⋯⋯"
+                    placeholder="輸入你想蓋進對方排隊打屁股羞恥蓋章本的可愛紀念留言⋯⋯"
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none sm:text-sm"
                   />
                   <div className="flex flex-wrap gap-1.5">
@@ -275,7 +275,7 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
               ) : (
                 <div className="rounded-xl border border-fuchsia-400/45 bg-fuchsia-950/35 p-3.5">
                   <div className="text-[11px] font-black text-fuchsia-300">
-                    「{winnerName}」寫進你排隊打屁股蓋章本的留言
+                    「{winnerName}」寫進你排隊打屁股羞恥蓋章本的留言
                   </div>
                   <p className="mt-1.5 text-sm font-bold leading-relaxed text-white">
                     「{displayedMessage}」

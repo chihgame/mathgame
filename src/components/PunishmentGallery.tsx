@@ -82,6 +82,7 @@ interface PunishmentGalleryProps {
   onResetAllOverrides: () => void;
   onResetAllState?: () => void;
   onOpenAdminPortal?: () => void;
+  onOpenPlayerInspector?: () => void;
 }
 
 const GALLERY_PASSCODE = 'abcc';
@@ -127,6 +128,7 @@ export const PunishmentGallery: React.FC<PunishmentGalleryProps> = ({
   onResetAllOverrides,
   onResetAllState,
   onOpenAdminPortal,
+  onOpenPlayerInspector,
 }) => {
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
@@ -514,6 +516,17 @@ export const PunishmentGallery: React.FC<PunishmentGalleryProps> = ({
                 <span>{resetToast ? '已重製狀態' : '重製關卡狀態'}</span>
               </button>
             ))}
+
+          {onOpenPlayerInspector && (
+            <button
+              type="button"
+              onClick={onOpenPlayerInspector}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/25 whitespace-nowrap shrink-0"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>檢視玩家首頁與紀錄</span>
+            </button>
+          )}
 
           {onOpenAdminPortal && (
             <button

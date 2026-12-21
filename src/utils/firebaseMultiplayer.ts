@@ -2215,3 +2215,40 @@ export function subscribeSentLineupWall(
     },
   );
 }
+
+export async function fetchPlayerLineupWalls(accountKey: string): Promise<{
+  sent: LineupWallEntry[];
+  received: LineupWallEntry[];
+}> {
+  if (!accountKey) {
+    return { sent: [], received: [] };
+  }
+  try {
+    const sentQ = query(
+      collection(db, 'mp_wall'),
+      where('fromAccountKey', '==', accountKey),
+      limit(40),
+    );
+    const receivedQ = query(
+      collection(db, 'mp_wall'),
+      where('targetAccountKey', '==', accountKey),
+      limit(40),
+    );
+    const [sentSnap, receivedSnap] = await Promise.all([
+      getDocs(sentQ),
+      getDocs(receivedQ),
+    ]);
+    const sent: LineupWallEntry[] = [];
+    sentSnap.forEach((docSnap) => sent.push(mapWallDoc(docSnap)));
+    sent.sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+    const received: LineupWallEntry[] = [];
+    receivedSnap.forEach((docSnap) => received.push(mapWallDoc(docSnap)));
+    received.sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+    return { sent, received };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'mp_wall');
+    return { sent: [], received: [] };
+  }
+}
