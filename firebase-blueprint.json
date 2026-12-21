@@ -198,6 +198,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "targetAccountKey", "fromAccountKey", "fromName", "fromProtagonistId", "message", "roomCode", "createdAt"]
+    },
+    "AccountUsernameClaim": {
+      "title": "AccountUsernameClaim",
+      "description": "Global unique reservation for a normalized non-reversible account hash to prevent duplicate account registrations across devices (zero PII).",
+      "type": "object",
+      "properties": {
+        "accountKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 48,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["accountKey", "createdAt"]
     }
   },
   "firestore": {
@@ -228,6 +246,10 @@
     "/mp_wall/{entryId}": {
       "schema": { "$ref": "#/entities/LineupWallEntry" },
       "description": "Immutable lineup punishment record wall entries displayed on the right side of the history tab."
+    },
+    "/mp_usernames/{accountKey}": {
+      "schema": { "$ref": "#/entities/AccountUsernameClaim" },
+      "description": "Global non-reversible account name reservations preventing duplicate registrations across devices."
     }
   }
 }

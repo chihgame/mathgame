@@ -53,6 +53,7 @@ import {
   upsertPlayersToSheet,
 } from '../utils/googleSheetsSync';
 import type { AllAssetOverrides } from '../utils/customAssets';
+import { releaseAccountUsernameClaim } from '../utils/firebaseMultiplayer';
 import { PlayerInspectorModal } from './PlayerInspectorModal';
 import type { SheetConfirmRequest } from './SheetConfirmModal';
 import { StatisticsDashboard } from './StatisticsDashboard';
@@ -802,6 +803,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                                       onLocalAccountsChange?.(nextAccounts);
                                     }
                                     onDeleteAccount?.(acc.username);
+                                    void releaseAccountUsernameClaim(acc.username);
 
                                     if (isInSheet) {
                                       const token = getCachedGoogleAccessToken();

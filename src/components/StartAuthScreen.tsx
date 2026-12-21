@@ -22,6 +22,10 @@ import {
   syncPlayerToRemoteSheet,
 } from '../utils/googleSheetsSync';
 import { hashPassword, verifyPassword } from '../utils/passwordHash';
+import {
+  claimAccountUsername,
+  ensureAccountUsernameClaimed,
+} from '../utils/firebaseMultiplayer';
 
 interface StartAuthScreenProps {
   localAccounts: PlayerAccountRecord[];
@@ -111,14 +115,22 @@ export const StartAuthScreen: React.FC<StartAuthScreenProps> = ({
       try {
         const remote = await fetchRemoteSheetPlayers();
         if (remote.some((p) => p.username.toLowerCase() === username.toLowerCase())) {
-          setErrorMsg(`帳號「${username}」已經在其他裝置註冊過了，請直接以該帳號登入。`);
+          setErrorMsg(`帳號「${username}」已經被註冊過了，請更換帳號或直接登入。`);
           setAuthMode('LOGIN');
           setLoginUsername(username);
           setAuthBusy(false);
           return;
         }
       } catch {
-        // Ignore network check failure and continue
+        // Ignore network check failure and continue to Firestore check
+      }
+
+      // Atomically claim global username hash in Firestore so duplicate names are rejected across all devices/incognito
+      const claimRes = await claimAccountUsername(username);
+      if (!claimRes.ok && claimRes.reason === 'TAKEN') {
+        setErrorMsg(`帳號「${username}」已經被註冊過了，無法重複註冊，請更換其他帳號名稱。`);
+        setAuthBusy(false);
+        return;
       }
 
       const passwordHash = await hashPassword(regPassword);
@@ -227,6 +239,7 @@ export const StartAuthScreen: React.FC<StartAuthScreenProps> = ({
         // Ignore storage errors
       }
 
+      void ensureAccountUsernameClaimed(target.username);
       onLoginSuccess(target);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '登入驗證失敗。');

@@ -11,6 +11,7 @@
 8. In `mp_direct_messages/{msgId}`, `msgId` must match `^[a-zA-Z0-9_-]{12,128}$` with `id == msgId`, `threadId` matching `^[a-zA-Z0-9_-]{17,128}$`, `fromUid != toUid`, optional non-reversible `fromAccountKey`/`toAccountKey` (`^[a-z0-9_-]{4,48}$`, distinct when both present) for cross-tab 3-hour visibility, bounded names (`<= 32`), bounded message `text` (`1..200`), `isRead == false` on create, immutable content/sender/recipient/accountKeys/`createdAt`, only `isRead: false -> true` allowed on update, `createdAt`/`updatedAt == request.time`, `list` enforced against valid sender/recipient IDs or account keys matching client `where(...)` filters, and deletion allowed strictly after server `request.time > createdAt + 3h`.
 9. In `mp_h2h/{recordId}`, records are create-once immutable (`update`/`delete` denied), enforce valid `pairKey`, `accountA != accountB`, bounded room code, server `createdAt == request.time`, and store zero PII.
 10. In `mp_wall/{entryId}`, lineup punishment wall entries are create-once immutable (`update`/`delete` denied), enforce valid `targetAccountKey`/`fromAccountKey`, optional bounded `targetName <= 32` / `targetProtagonistId <= 32`, `message` (`1..120`), bounded `fromName <= 32`, server `createdAt == request.time`, `list` restricted to valid `targetAccountKey` or `fromAccountKey` queries, and store zero PII.
+11. In `mp_usernames/{accountKey}`, global unique account name reservations store only `{ accountKey, createdAt }` (non-reversible hash, zero PII), forbid `list` and `update`, enforce `accountKey == docId` and `createdAt == request.time` on create, and restrict `delete` strictly to the verified owner email (`baa000123456@gmail.com`).
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Identity Spoofing on Presence**: Creating `/mp_presence/otherUid` with `{ uid: "spoofedUid", ... }` -> DENIED (`uid != docId`).
@@ -27,6 +28,7 @@
 12. **Early Punishment Skip**: Transitioning `PUNISHMENT -> SUMMARY` or `LINEUP_PUNISH` before `punishHits >= settlement.targetPunishHits` -> DENIED.
 13. **Wall Entry Mutation / Spoofed Oversized Message**: Updating `/mp_wall/entry` or creating with `message.size() > 120` -> DENIED (immutable + strict length check).
 14. **H2H History Tampering**: Modifying or deleting `/mp_h2h/record` -> DENIED (immutable create-only).
+15. **Duplicate Username Hijack / Enumeration**: Overwriting `/mp_usernames/{accountKey}`, listing `/mp_usernames`, or deleting without verified owner email -> DENIED.
 
 ## 3. Rules Verification Plan
 - Validate rules syntax and security patterns with `npx eslint firestore.rules` (`@firebase/eslint-plugin-security-rules`).

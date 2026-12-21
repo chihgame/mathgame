@@ -723,8 +723,10 @@ export const PlayerInspectorModal: React.FC<PlayerInspectorModalProps> = ({
                         <h4 className="text-base font-black text-emerald-200">
                           排隊打屁股點名簿
                         </h4>
-                        <p className="mt-0.5 text-[11px] text-slate-400">
-                          成功送對手進排隊打屁股的紀錄與留言
+                        <p className="mt-0.5 text-[11px] font-bold text-emerald-300/90">
+                          {sentWalls.length === 0
+                            ? '目前還沒把對手送進排隊打屁股過喔～'
+                            : `哈哈～已經成功送對手進排隊打屁股 ${sentWalls.length} 次啦！`}
                         </p>
                       </div>
                       <span className="shrink-0 rounded-md bg-emerald-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-emerald-200">
@@ -786,8 +788,10 @@ export const PlayerInspectorModal: React.FC<PlayerInspectorModalProps> = ({
                         <h4 className="text-base font-black text-fuchsia-200">
                           排隊打屁股羞恥蓋章本
                         </h4>
-                        <p className="mt-0.5 text-[11px] text-slate-400">
-                          被對手送進排隊打屁股、臉紅蓋下的羞恥小章與留言
+                        <p className="mt-0.5 text-[11px] font-bold text-fuchsia-300/95">
+                          {receivedWalls.length === 0
+                            ? '目前還沒有被對手送進排隊打屁股過，小屁股安全守住中～'
+                            : `哈哈～已經被對手羞羞送進排隊打屁股 ${receivedWalls.length} 次啦！`}
                         </p>
                       </div>
                       <span className="shrink-0 rounded-md bg-fuchsia-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-fuchsia-200">

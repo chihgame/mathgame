@@ -87,6 +87,7 @@ import {
   deliverLineupPunishStrike,
   deliverMultiplayerPunishStrike,
   fetchHeadToHeadSummary,
+  ensureAccountUsernameClaimed,
   getMultiplayerSessionUid,
   getSavedWaitingRoomCode,
   joinMatchRoom,
@@ -991,6 +992,9 @@ export default function App() {
       seenDmIdsRef.current.clear();
       dmInitialLoadRef.current = true;
       return;
+    }
+    if (activeAccount?.username) {
+      void ensureAccountUsernameClaimed(activeAccount.username);
     }
     const unsubWall = myAccountKey
       ? subscribeLineupWall(myAccountKey, (entries) => {
@@ -3983,8 +3987,10 @@ export default function App() {
                       <h3 className="text-base font-black text-emerald-200">
                         排隊打屁股點名簿
                       </h3>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        記下你在真人連線成功請哪位對手排隊打屁股與你的可愛留言
+                      <p className="mt-0.5 text-[11px] font-bold text-emerald-300/90">
+                        {sentLineupWallEntries.length === 0
+                          ? '目前還沒把對手送進排隊打屁股過喔，快去贏一場吧！'
+                          : `哈哈～已經成功送對手進排隊打屁股 ${sentLineupWallEntries.length} 次啦！`}
                       </p>
                     </div>
                     <span className="shrink-0 rounded-md bg-emerald-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-emerald-200">
@@ -4047,8 +4053,10 @@ export default function App() {
                       <h3 className="text-base font-black text-fuchsia-200">
                         排隊打屁股羞恥蓋章本
                       </h3>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        偷偷收藏被對手送進排隊打屁股時，讓人臉紅心跳的羞恥小章與留言
+                      <p className="mt-0.5 text-[11px] font-bold text-fuchsia-300/95">
+                        {lineupWallEntries.length === 0
+                          ? '目前還沒有被對手送進排隊打屁股過，小屁股安全守住中～'
+                          : `哈哈～已經被對手羞羞送進排隊打屁股 ${lineupWallEntries.length} 次啦！`}
                       </p>
                     </div>
                     <span className="shrink-0 rounded-md bg-fuchsia-500/20 px-2 py-0.5 font-mono-num text-[11px] font-black text-fuchsia-200">

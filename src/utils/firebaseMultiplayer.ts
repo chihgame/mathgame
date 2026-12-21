@@ -2252,3 +2252,85 @@ export async function fetchPlayerLineupWalls(accountKey: string): Promise<{
     return { sent: [], received: [] };
   }
 }
+
+export type UsernameClaimResult =
+  | { ok: true; accountKey: string }
+  | { ok: false; reason: 'TAKEN' | 'INVALID' | 'ERROR'; message?: string };
+
+/**
+ * Atomically reserves a normalized account hash in `/mp_usernames/{accountKey}`
+ * so duplicate account names cannot be registered across devices or browsers.
+ */
+export async function claimAccountUsername(rawUsername: string): Promise<UsernameClaimResult> {
+  const accountKey = normalizeAccountKey(rawUsername);
+  if (!accountKey || accountKey.length < 4 || accountKey.length > 48) {
+    return { ok: false, reason: 'INVALID' };
+  }
+  const ref = doc(db, 'mp_usernames', accountKey);
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) {
+        return 'TAKEN' as const;
+      }
+      tx.set(ref, {
+        accountKey,
+        createdAt: serverTimestamp(),
+      });
+      return 'CLAIMED' as const;
+    });
+    if (result === 'TAKEN') {
+      return { ok: false, reason: 'TAKEN' };
+    }
+    return { ok: true, accountKey };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    // If another device won the race right before commit, Firestore denies overwrite (update forbidden)
+    if (msg.toLowerCase().includes('already exists') || msg.toLowerCase().includes('permission')) {
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          return { ok: false, reason: 'TAKEN' };
+        }
+      } catch {
+        // Fall through
+      }
+    }
+    handleFirestoreError(error, OperationType.CREATE, `mp_usernames/${accountKey}`);
+    return { ok: false, reason: 'ERROR', message: msg };
+  }
+}
+
+/**
+ * Best-effort idempotent reservation for pre-existing accounts when logging in
+ * or restoring a session. Only writes when the claim document does not exist.
+ */
+export async function ensureAccountUsernameClaimed(rawUsername: string): Promise<void> {
+  const accountKey = normalizeAccountKey(rawUsername);
+  if (!accountKey || accountKey.length < 4 || accountKey.length > 48) return;
+  const ref = doc(db, 'mp_usernames', accountKey);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) return;
+    await setDoc(ref, {
+      accountKey,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal: race condition or offline
+  }
+}
+
+/**
+ * Owner-only helper to release a deleted test account's username reservation.
+ */
+export async function releaseAccountUsernameClaim(rawUsername: string): Promise<void> {
+  const accountKey = normalizeAccountKey(rawUsername);
+  if (!accountKey || accountKey.length < 4 || accountKey.length > 48) return;
+  const ref = doc(db, 'mp_usernames', accountKey);
+  try {
+    await deleteDoc(ref);
+  } catch (error) {
+    console.warn('Failed to release username claim:', error);
+  }
+}

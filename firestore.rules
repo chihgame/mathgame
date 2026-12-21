@@ -469,5 +469,29 @@ service cloud.firestore {
 
       allow update, delete: if false;
     }
+
+    function isValidAccountClaim(data, accountKey) {
+      return data.keys().hasAll(['accountKey', 'createdAt'])
+        && data.keys().hasOnly(['accountKey', 'createdAt'])
+        && data.accountKey == accountKey
+        && isValidAccountKey(data.accountKey)
+        && data.createdAt is timestamp;
+    }
+
+    // Collection 8: Global unique account name claims (non-reversible hash only, zero PII)
+    match /mp_usernames/{accountKey} {
+      allow get: if isValidAccountKey(accountKey);
+      allow list: if false;
+
+      allow create: if isValidAccountKey(accountKey)
+        && isValidAccountClaim(incoming(), accountKey)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidAccountKey(accountKey)
+        && request.auth != null
+        && request.auth.token.email == 'baa000123456@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
   }
 }

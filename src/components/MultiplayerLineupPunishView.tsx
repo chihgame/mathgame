@@ -83,8 +83,7 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
     (idx: number) => {
       const role = protagonists[idx];
       if (!role) return;
-      const rear =
-        punishMap[role.id] === 'ULTIMATE_PUNISHED' ? role.specialPunish : role.rearPunish;
+      const rear = role.specialPunish;
 
       soundFX.playSlap();
       setShaking(true);
@@ -118,7 +117,7 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
       }, 1100);
       timersRef.current.push(t1, t2, t3, t4);
     },
-    [protagonists, punishMap],
+    [protagonists],
   );
 
   useEffect(() => {
@@ -288,9 +287,8 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
           {/* 6-character lineup cards */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {protagonists.map((role, idx) => {
-              const isUltimate = punishMap[role.id] === 'ULTIMATE_PUNISHED';
-              const rear = isUltimate ? role.specialPunish : role.rearPunish;
-              const punishCls = isUltimate ? role.specialPunishClass : role.punishClass;
+              const rear = role.specialPunish;
+              const punishCls = role.specialPunishClass;
               const isDone = idx < clampedHits;
               const isCurrent = idx === clampedHits && !allHit;
               const isStrikingNow = strikingIdx === idx;
