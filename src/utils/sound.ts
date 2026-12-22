@@ -301,6 +301,38 @@ class SoundFX {
       thud.stop(now + 0.14);
     });
   }
+
+  // Grand finale fanfare for first-time full-game completion
+  public playGrandFinale() {
+    this.withReadyContext((ctx) => {
+      const now = ctx.currentTime;
+      const notes = [
+        { freq: 523.25, delay: 0.0, duration: 0.18, gain: 0.2, type: 'triangle' as const },
+        { freq: 659.25, delay: 0.1, duration: 0.18, gain: 0.2, type: 'triangle' as const },
+        { freq: 783.99, delay: 0.2, duration: 0.18, gain: 0.22, type: 'triangle' as const },
+        { freq: 1046.5, delay: 0.32, duration: 0.22, gain: 0.24, type: 'triangle' as const },
+        { freq: 783.99, delay: 0.5, duration: 0.16, gain: 0.18, type: 'triangle' as const },
+        { freq: 1046.5, delay: 0.64, duration: 0.85, gain: 0.26, type: 'triangle' as const },
+        { freq: 1318.51, delay: 0.64, duration: 0.82, gain: 0.16, type: 'sine' as const },
+        { freq: 1567.98, delay: 0.64, duration: 0.82, gain: 0.14, type: 'sine' as const },
+      ];
+
+      for (const n of notes) {
+        const startAt = now + n.delay;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = n.type;
+        osc.frequency.setValueAtTime(n.freq, startAt);
+        g.gain.setValueAtTime(0.001, startAt);
+        g.gain.linearRampToValueAtTime(n.gain, startAt + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, startAt + n.duration);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(startAt);
+        osc.stop(startAt + n.duration + 0.03);
+      }
+    });
+  }
 }
 
 export const soundFX = new SoundFX();

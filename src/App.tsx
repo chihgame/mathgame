@@ -62,6 +62,7 @@ import {
 } from './components/QuizBattleArena';
 import { PunishmentStage, type MissedQuestionReview } from './components/PunishmentStage';
 import { MatchSummaryView } from './components/MatchSummaryView';
+import { AllStagesClearedCelebration } from './components/AllStagesClearedCelebration';
 import {
   AllDefeatedGameOverView,
   type DefeatingTeacherOption,
@@ -185,10 +186,58 @@ interface MathMatchState {
   punishLog: string[];
   generatedTaunt: string;
   newlyUnlockedNextStage: boolean;
+  firstTimeAllCleared?: boolean;
 }
 
 const STORAGE_KEY = 'math_quiz_profile_v1';
 const QUESTION_DECK_STORAGE_KEY = 'math_quiz_question_deck_v2';
+const ALL_CLEARED_CELEBRATED_KEY = 'math_quiz_all_cleared_celebrated_v1';
+
+function getCelebratedAccountKey(username?: string | null): string {
+  const clean = username?.trim().toLowerCase();
+  return clean && clean.length > 0 ? clean : '__guest__';
+}
+
+function hasAccountCelebratedAllClear(username?: string | null): boolean {
+  try {
+    const raw = localStorage.getItem(ALL_CLEARED_CELEBRATED_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return false;
+    return parsed.includes(getCelebratedAccountKey(username));
+  } catch {
+    return false;
+  }
+}
+
+function markAccountCelebratedAllClear(username?: string | null): void {
+  try {
+    const raw = localStorage.getItem(ALL_CLEARED_CELEBRATED_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    const existing = Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+    const key = getCelebratedAccountKey(username);
+    if (!existing.includes(key)) {
+      localStorage.setItem(ALL_CLEARED_CELEBRATED_KEY, JSON.stringify([...existing, key]));
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function clearGuestCelebratedAllClear(): void {
+  try {
+    const raw = localStorage.getItem(ALL_CLEARED_CELEBRATED_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return;
+    const next = parsed.filter((item) => item !== '__guest__');
+    localStorage.setItem(ALL_CLEARED_CELEBRATED_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage write errors
+  }
+}
 
 interface SavedQuestionDeckState {
   deck: string[];
@@ -432,6 +481,12 @@ export default function App() {
   });
 
   const [showAllDefeatedScreen, setShowAllDefeatedScreen] = useState<boolean>(false);
+  const [showAllClearCelebration, setShowAllClearCelebration] = useState<boolean>(false);
+  const lastCelebratedMatchRef = useRef<string | null>(null);
+  const lastRecordedVictoryRef = useRef<{
+    newlyUnlockedNext: boolean;
+    firstTimeAllCleared: boolean;
+  } | null>(null);
   const [lastDefeatingBossId, setLastDefeatingBossId] = useState<string>(() => {
     try {
       const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
@@ -1139,9 +1194,10 @@ export default function App() {
           ultimateSpankedBoss: 0,
           ultimateSpankedByBoss: 0,
         };
-        const incSpankBoss = outcome === 'WIN' && applySpankCount && !isUltimatePunishment ? 1 : 0;
+        const canSpankOpponent = bossId === 'mp_pvp' && applySpankCount;
+        const incSpankBoss = outcome === 'WIN' && canSpankOpponent && !isUltimatePunishment ? 1 : 0;
         const incUltSpankBoss =
-          outcome === 'WIN' && applySpankCount && isUltimatePunishment ? 1 : 0;
+          outcome === 'WIN' && canSpankOpponent && isUltimatePunishment ? 1 : 0;
         const incSpankByBoss =
           outcome === 'LOSS' && applySpankCount && !isUltimatePunishment ? 1 : 0;
         const incUltSpankByBoss =
@@ -1222,20 +1278,45 @@ export default function App() {
   );
 
   const finalizeMatchVictory = useCallback(
-    (snapshot: MathMatchState, finalHearts: number, finalCorrectCount: number) => {
-      if (matchRecordedRef.current) return false;
+    (
+      snapshot: MathMatchState,
+      finalHearts: number,
+      finalCorrectCount: number,
+    ): { newlyUnlockedNext: boolean; firstTimeAllCleared: boolean } => {
+      if (matchRecordedRef.current) {
+        return (
+          lastRecordedVictoryRef.current ?? {
+            newlyUnlockedNext: false,
+            firstTimeAllCleared: false,
+          }
+        );
+      }
       const recId = `m_${Date.now()}`;
       matchRecordedRef.current = recId;
 
       const wasAlreadyCleared = clearedStageIds.includes(snapshot.boss.id);
       const newlyUnlockedNext = !wasAlreadyCleared && snapshot.boss.stageNumber < GAME_CONFIG.STAGE_COUNT;
 
+      const wasAllCleared = BOSS_PROFILES.every(
+        (b) => clearedStageIds.includes(b.id) || (bossStats[b.id]?.wins ?? 0) > 0,
+      );
+      const isNowAllCleared = BOSS_PROFILES.every(
+        (b) =>
+          b.id === snapshot.boss.id ||
+          clearedStageIds.includes(b.id) ||
+          (bossStats[b.id]?.wins ?? 0) > 0,
+      );
+      const firstTimeAllCleared =
+        !wasAllCleared &&
+        isNowAllCleared &&
+        !hasAccountCelebratedAllClear(activeAccount?.username);
+
       setClearedStageIds((prev) =>
         prev.includes(snapshot.boss.id) ? prev : [...prev, snapshot.boss.id],
       );
 
       forceImmediateSyncRef.current = true;
-      recordOutcomeStats(snapshot.boss.id, 'WIN', false);
+      recordOutcomeStats(snapshot.boss.id, 'WIN', false, false);
 
       appendHistoryRecord({
         id: recId,
@@ -1253,9 +1334,11 @@ export default function App() {
         failedQuestions: formatFailedQuestionsSummary(snapshot.wrongReviews),
       });
 
-      return newlyUnlockedNext;
+      const outcome = { newlyUnlockedNext, firstTimeAllCleared };
+      lastRecordedVictoryRef.current = outcome;
+      return outcome;
     },
-    [appendHistoryRecord, clearedStageIds, recordOutcomeStats],
+    [activeAccount?.username, appendHistoryRecord, bossStats, clearedStageIds, recordOutcomeStats],
   );
 
   const advanceAfterReveal = useCallback(() => {
@@ -1290,14 +1373,31 @@ export default function App() {
         };
       }
 
-      const newlyUnlocked = finalizeMatchVictory(prev, prev.hearts, prev.correctCount);
+      const victoryOutcome = finalizeMatchVictory(prev, prev.hearts, prev.correctCount);
       return {
         ...prev,
         phase: 'SUMMARY',
-        newlyUnlockedNextStage: newlyUnlocked,
+        newlyUnlockedNextStage: victoryOutcome.newlyUnlockedNext,
+        firstTimeAllCleared: victoryOutcome.firstTimeAllCleared,
       };
     });
   }, [clearMatchTimers, finalizeMatchVictory]);
+
+  useEffect(() => {
+    if (!mathMatch || mathMatch.phase !== 'SUMMARY' || !mathMatch.firstTimeAllCleared) return;
+    const sig = `${mathMatch.boss.id}_${mathMatch.questionStartedAt}`;
+    if (lastCelebratedMatchRef.current === sig) return;
+    lastCelebratedMatchRef.current = sig;
+    markAccountCelebratedAllClear(activeAccount?.username);
+    soundFX.playGrandFinale();
+    setShowAllClearCelebration(true);
+  }, [
+    mathMatch?.phase,
+    mathMatch?.firstTimeAllCleared,
+    mathMatch?.boss.id,
+    mathMatch?.questionStartedAt,
+    activeAccount?.username,
+  ]);
 
   const evaluateCurrentQuestion = useCallback(
     (selectedIndex: number | null) => {
@@ -1871,7 +1971,9 @@ export default function App() {
 
       clearMatchTimers();
       matchRecordedRef.current = null;
+      lastRecordedVictoryRef.current = null;
       setShowAllDefeatedScreen(false);
+      setShowAllClearCelebration(false);
 
       const mirrorResolved = resolveMirrorBossForMatch(
         boss,
@@ -1952,6 +2054,7 @@ export default function App() {
         punishLog: [],
         generatedTaunt: effectiveBoss.punishLine,
         newlyUnlockedNextStage: false,
+        firstTimeAllCleared: false,
       };
       setMathMatch(initialState);
       soundFX.playBattleStart();
@@ -2091,6 +2194,7 @@ export default function App() {
     setProtagonistPunishMap({});
     setSelectedProtagonistId(DEFAULT_PROTAGONIST.id);
     setShowAllDefeatedScreen(false);
+    setShowAllClearCelebration(false);
     setActiveTab('BOSS');
   }, [clearMatchTimers]);
 
@@ -2166,6 +2270,8 @@ export default function App() {
       // Ignore
     }
     matchRecordedRef.current = null;
+    lastRecordedVictoryRef.current = null;
+    clearGuestCelebratedAllClear();
     const freshState: SavedQuestionDeckState = {
       deck: createShuffledQuestionDeck({ seedHint: Date.now() }),
       recentIds: [],
@@ -2185,6 +2291,7 @@ export default function App() {
     setHistory([]);
     setLastDefeatingBossId(GALLERY_BOSS_PROFILES[0]?.id ?? 'boss_mai');
     setShowAllDefeatedScreen(false);
+    setShowAllClearCelebration(false);
     setGalleryUnlocked(false);
   }, [clearMatchTimers]);
 
@@ -2237,6 +2344,7 @@ export default function App() {
     setHistory(accountHistory);
     setLastDefeatingBossId(deriveLastDefeatingBossId(accountHistory));
     setShowAllDefeatedScreen(false);
+    setShowAllClearCelebration(false);
     setActiveTab('BOSS');
   }, []);
 
@@ -2281,6 +2389,7 @@ export default function App() {
     clearMatchTimers();
     setMathMatch(null);
     setShowAllDefeatedScreen(false);
+    setShowAllClearCelebration(false);
     setDirectMessages([]);
     setDmLoadError(null);
     setLineupWallEntries([]);
@@ -3140,9 +3249,23 @@ export default function App() {
             }
             onBackToLobby={() => {
               clearMatchTimers();
+              setShowAllClearCelebration(false);
               setMathMatch(null);
             }}
           />
+          {showAllClearCelebration && (
+            <AllStagesClearedCelebration
+              playerName={playerName}
+              championRole={matchProtag}
+              protagonists={resolvedProtagonists}
+              totalStages={BOSS_PROFILES.length}
+              finalStageCorrectCount={mathMatch.correctCount}
+              finalStageTotalQuestions={mathMatch.questions.length}
+              finalStageHearts={mathMatch.hearts}
+              finalStageMaxHearts={mathMatch.maxHearts}
+              onContinueToSummary={() => setShowAllClearCelebration(false)}
+            />
+          )}
           {pokeOverlayNode}
         </div>
       );

@@ -414,12 +414,14 @@ export function computeAggregateStats(
   let totalSpankedByBoss = 0;
   let totalUltimateSpankedBoss = 0;
   let totalUltimateSpankedByBoss = 0;
-  for (const stat of Object.values(bossStats)) {
+  for (const [key, stat] of Object.entries(bossStats)) {
     totalWins += Number(stat?.wins ?? 0);
     totalLosses += Number(stat?.losses ?? 0);
-    totalSpankedBoss += Number(stat?.spankedBoss ?? 0);
+    if (key === 'mp_pvp') {
+      totalSpankedBoss += Number(stat?.spankedBoss ?? 0);
+      totalUltimateSpankedBoss += Number(stat?.ultimateSpankedBoss ?? 0);
+    }
     totalSpankedByBoss += Number(stat?.spankedByBoss ?? 0);
-    totalUltimateSpankedBoss += Number(stat?.ultimateSpankedBoss ?? 0);
     totalUltimateSpankedByBoss += Number(stat?.ultimateSpankedByBoss ?? 0);
   }
   return {
@@ -455,6 +457,14 @@ export function computeStatsBaselineOffset(
 ): AggregateStatsTotals {
   if (!account) return emptyAggregateStatsTotals();
   const agg = computeAggregateStats(localBossStats);
+  let legacySoloSpankedBoss = 0;
+  let legacySoloUltSpankedBoss = 0;
+  for (const [key, stat] of Object.entries(localBossStats ?? {})) {
+    if (key !== 'mp_pvp') {
+      legacySoloSpankedBoss += Math.max(0, Number(stat?.spankedBoss ?? 0) || 0);
+      legacySoloUltSpankedBoss += Math.max(0, Number(stat?.ultimateSpankedBoss ?? 0) || 0);
+    }
+  }
   const explicit = account.statsBaselineOffset;
   return {
     totalWins: Math.max(
@@ -467,7 +477,12 @@ export function computeStatsBaselineOffset(
     ),
     totalSpankedBoss: Math.max(
       Math.max(0, Number(explicit?.totalSpankedBoss ?? 0) || 0),
-      Math.max(0, (Number(account.totalSpankedBoss ?? 0) || 0) - agg.totalSpankedBoss),
+      Math.max(
+        0,
+        (Number(account.totalSpankedBoss ?? 0) || 0) -
+          legacySoloSpankedBoss -
+          agg.totalSpankedBoss,
+      ),
     ),
     totalSpankedByBoss: Math.max(
       Math.max(0, Number(explicit?.totalSpankedByBoss ?? 0) || 0),
@@ -477,7 +492,9 @@ export function computeStatsBaselineOffset(
       Math.max(0, Number(explicit?.totalUltimateSpankedBoss ?? 0) || 0),
       Math.max(
         0,
-        (Number(account.totalUltimateSpankedBoss ?? 0) || 0) - agg.totalUltimateSpankedBoss,
+        (Number(account.totalUltimateSpankedBoss ?? 0) || 0) -
+          legacySoloUltSpankedBoss -
+          agg.totalUltimateSpankedBoss,
       ),
     ),
     totalUltimateSpankedByBoss: Math.max(
