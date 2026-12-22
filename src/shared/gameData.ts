@@ -5,6 +5,7 @@ import {
   type QuestionDifficulty,
 } from './mathQuestionsA.ts';
 import { MATH_QUESTIONS_PART_B } from './mathQuestionsB.ts';
+import { MATH_QUESTIONS_PART_C } from './mathQuestionsC.ts';
 
 export type TriviaCategory = MathCategory;
 export type { MathCategory, QuestionDifficulty };
@@ -756,6 +757,7 @@ export function shuffleArray<T>(
 const COMBINED_RAW_BANK: MathQuestionSeed[] = [
   ...MATH_QUESTIONS_PART_A,
   ...MATH_QUESTIONS_PART_B,
+  ...MATH_QUESTIONS_PART_C,
 ];
 
 export const TRIVIA_BANK: TriviaQuestion[] = COMBINED_RAW_BANK.map((q, idx) => {

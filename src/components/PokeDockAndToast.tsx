@@ -453,7 +453,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
               ))}
             </div>
             <p className="mt-1.5 text-[10px] text-slate-500">
-              對戰結束後回到大廳即可回覆私訊（保留 3 小時）。
+              對戰結束後回到大廳即可回覆私訊。
             </p>
           </div>
         ) : (
@@ -796,7 +796,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                               })
                             }
                             aria-label={`私訊「${player.displayName}」`}
-                            title={`私訊「${player.displayName}」（對話保留 3 小時）`}
+                            title={`私訊「${player.displayName}」`}
                             className="inline-flex items-center justify-center rounded-lg border border-sky-400/50 bg-sky-500/15 p-1.5 text-sky-300 transition-colors hover:bg-sky-500/25"
                           >
                             <MessageCircle className="h-3.5 w-3.5" />
@@ -894,9 +894,6 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                     <div className="truncate text-xs font-black text-white">
                       {activePartner.displayName}
                     </div>
-                    <div className="text-[10px] text-slate-400">
-                      對話僅保留 3 小時
-                    </div>
                   </div>
                 </div>
                 {(() => {
@@ -931,8 +928,6 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
                 {activeThreadMessages.length === 0 ? (
                   <p className="py-8 text-center text-[11px] text-slate-400">
                     還沒有對話紀錄，打個招呼吧！
-                    <br />
-                    訊息將於 3 小時後自動清除。
                   </p>
                 ) : (
                   activeThreadMessages.map((msg) => {
@@ -997,10 +992,6 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
           ) : (
             /* DM Thread List */
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto border-t border-slate-800 p-2.5">
-              <div className="px-0.5 text-[10px] text-slate-400">
-                對話紀錄僅保留 3 小時，逾期自動清除。
-              </div>
-
               {dmLoadError && (
                 <div className="rounded-lg border border-rose-500/50 bg-rose-950/70 px-2.5 py-1.5 text-[11px] font-bold text-rose-200">
                   {dmLoadError}
@@ -1010,7 +1001,7 @@ export const PokeDockAndToast: React.FC<PokeDockAndToastProps> = ({
               {threadSummaries.length === 0 ? (
                 <div className="space-y-2 py-4 text-center">
                   <p className="text-[11px] text-slate-400">
-                    近 3 小時內沒有私訊對話。
+                    目前沒有私訊對話。
                   </p>
                   {otherPlayers.length > 0 && (
                     <button

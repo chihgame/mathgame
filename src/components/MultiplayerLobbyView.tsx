@@ -427,7 +427,7 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
               <div>
                 <h3 className="flex items-center gap-1.5 text-base font-black text-white">
                   <Sparkles className="h-4 w-4 text-amber-400" />
-                  <span>1. 選擇連線出戰主角（已與首頁受罰狀態同步）</span>
+                  <span>1. 選擇連線出戰主角</span>
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-300">
                   目前技能：<span className="font-bold text-sky-300">{selectedAbility.name}</span>（
@@ -730,7 +730,7 @@ export const MultiplayerLobbyView: React.FC<MultiplayerLobbyViewProps> = ({
                                 type="button"
                                 onClick={() => onMessagePlayer(p)}
                                 aria-label={`私訊「${p.displayName}」`}
-                                title={`私訊「${p.displayName}」（對話保留 3 小時）`}
+                                title={`私訊「${p.displayName}」`}
                                 className="inline-flex items-center justify-center rounded-lg border border-sky-400/50 bg-sky-500/15 p-1 text-sky-300 transition-colors hover:bg-sky-500/25"
                               >
                                 <MessageCircle className="h-3.5 w-3.5" />

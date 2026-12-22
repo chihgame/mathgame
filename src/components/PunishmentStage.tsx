@@ -504,7 +504,7 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
               <div className="space-y-2.5 rounded-xl border border-rose-400/45 bg-[#0E1629] p-3.5 shadow-lg">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <label htmlFor="mp-winner-taunt" className="font-black text-amber-300">
-                    自由輸入嘲笑「{victimName}」的話語（會同步顯示給對方看）
+                    自由輸入嘲笑「{victimName}」的話語
                   </label>
                   {typeof multiplayerRemainSec === 'number' && !isAutoTakeoverActive && (
                     <span className="font-mono-num font-black text-rose-300">

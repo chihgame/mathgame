@@ -3443,7 +3443,7 @@ export default function App() {
                       {PROTAGONIST_ROLES.length} 位主角已全數挑戰失敗！
                     </h2>
                     <p className="mt-1 text-xs leading-relaxed text-rose-100/90">
-                      全部主角都已經被打屁股了。請點擊右側按鈕進入遊戲結束畫面，檢視最後擊敗你的老師嘲笑與排隊打屁股實況後重新開始（歷史紀錄將會保留）。
+                      全部主角都已經被打屁股了。點擊右側按鈕觀看老師嘲笑與排隊打屁股實況後，就能讓全體主角重新上場！
                     </p>
                   </div>
                 </div>
@@ -3978,11 +3978,7 @@ export default function App() {
 
                   {history.length === 0 ? (
                     <div className="space-y-1.5 py-12 text-center text-sm text-slate-400">
-                      <p>
-                        {(activeAccount.totalWins ?? 0) + (activeAccount.totalLosses ?? 0) > 0
-                          ? '本裝置目前沒有逐場對戰明細（可能因先前登出合併問題或更換裝置），但帳號累計總戰績已保留在下方；已同步過的歷史紀錄仍可在 Google 試算表的「對戰與懲罰紀錄」分頁查看。'
-                          : '目前還沒有闖關紀錄，快去挑戰第 1 關出題老師吧！'}
-                      </p>
+                      <p>目前還沒有對戰紀錄，快去挑戰關卡或連線對戰吧！</p>
                     </div>
                   ) : (
                     <div className="mt-4 divide-y divide-slate-800">

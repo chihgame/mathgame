@@ -626,7 +626,7 @@ export const PlayerInspectorModal: React.FC<PlayerInspectorModalProps> = ({
 
                     {history.length === 0 ? (
                       <div className="py-10 text-center text-xs text-slate-400">
-                        此玩家目前在本機資料中沒有逐場對戰明細（累計統計請參考下方總表，完整明細亦可在試算表分頁檢視）。
+                        目前沒有逐場對戰明細。
                       </div>
                     ) : (
                       <div className="mt-3 divide-y divide-slate-800">
@@ -702,7 +702,7 @@ export const PlayerInspectorModal: React.FC<PlayerInspectorModalProps> = ({
                   <div className="flex items-center justify-between rounded-xl border border-slate-700/80 bg-[#162038] px-3.5 py-2 text-[11px]">
                     <span className="text-slate-300">
                       {wallLoading
-                        ? '正在讀取雲端紀錄⋯⋯'
+                        ? '正在讀取紀錄⋯⋯'
                         : wallError
                           ? `讀取提醒：${wallError}`
                           : `已載入點名簿 ${sentWalls.length} 則 / 羞恥蓋章本 ${receivedWalls.length} 則`}

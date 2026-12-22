@@ -807,7 +807,7 @@ export const PunishmentGallery: React.FC<PunishmentGalleryProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
               <div>
                 <div className="text-xs font-semibold text-amber-300">
-                  圖片、落點座標與台詞修改會即時同步並寫入設定檔，測驗、懲罰及結算畫面將立即套用
+                  圖片、落點座標與台詞修改後將立即套用
                 </div>
                 <h3 className="mt-0.5 text-lg font-black text-white">
                   編輯 {editingEntry.name} 的圖鑑與台詞

@@ -702,7 +702,7 @@ export const AllDefeatedGameOverView: React.FC<AllDefeatedGameOverViewProps> = (
               className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-amber-400 px-8 py-3.5 text-base font-black text-slate-950 shadow-lg transition-colors hover:bg-amber-300 sm:w-auto"
             >
               <RotateCcw className="h-5 w-5 shrink-0" />
-              <span>全部重來（重置關卡與主角狀態，保留歷史紀錄）</span>
+              <span>全部重來（讓全體主角重新上場）</span>
             </button>
             <button
               type="button"

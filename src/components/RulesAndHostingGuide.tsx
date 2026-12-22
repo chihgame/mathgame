@@ -42,7 +42,7 @@ export const RulesAndHostingGuide: React.FC = () => {
                   </span>
                 </td>
                 <td className="py-3 pl-4 text-sky-200">
-                  每關皆穩定包含至少 3 題紅框提示考題，其餘題目則依機率與背景關卡權重隨機配置；紅框提示與送分題涵蓋極簡基礎算式，也可能出現考驗細心度的小小陷阱！
+                  每關皆包含紅框警示考題，答題時請特別小心！
                 </td>
               </tr>
               <tr>
@@ -86,7 +86,7 @@ export const RulesAndHostingGuide: React.FC = () => {
                   </span>
                 </td>
                 <td className="py-3 pl-4 text-slate-200">
-                  單人模式提供 {PROTAGONIST_ROLES.length} 位主角切換；失敗被打屁股的主角會先在場邊休息，請換其他主角繼續闖關。全數 {PROTAGONIST_ROLES.length} 位皆失敗時會顯示「點選進入遊戲結束畫面」，可於結算後「全部重來」重置關卡與主角。
+                  單人模式提供 {PROTAGONIST_ROLES.length} 位主角切換；失敗被打屁股的主角會先在場邊休息，請換其他主角繼續闖關。全數 {PROTAGONIST_ROLES.length} 位皆失敗時會顯示「點選進入遊戲結束畫面」，可於結算後「全部重來」讓全體主角重新上場。
                 </td>
               </tr>
             </tbody>
