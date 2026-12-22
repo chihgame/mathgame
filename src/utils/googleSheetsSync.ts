@@ -97,6 +97,15 @@ export interface SheetLineupLogEntry {
   rowIndex?: number;
 }
 
+export interface AggregateStatsTotals {
+  totalWins: number;
+  totalLosses: number;
+  totalSpankedBoss: number;
+  totalSpankedByBoss: number;
+  totalUltimateSpankedBoss: number;
+  totalUltimateSpankedByBoss: number;
+}
+
 export interface PlayerAccountRecord {
   username: string;
   passwordHash: string;
@@ -115,6 +124,7 @@ export interface PlayerAccountRecord {
   totalSpankedByBoss: number;
   totalUltimateSpankedBoss?: number;
   totalUltimateSpankedByBoss?: number;
+  statsBaselineOffset?: AggregateStatsTotals;
   statsSeparatedV2?: boolean;
   highestUnlockedStage: number;
   bossCashMap: Record<string, number>;
@@ -351,11 +361,12 @@ export function computeHighestUnlockedStage(
   bossStats: Record<string, BossRecordStats>,
   clearedStageIds?: readonly string[],
 ): number {
-  const clearedSet = clearedStageIds
-    ? new Set(clearedStageIds)
-    : new Set(
-        BOSS_PROFILES.filter((b) => (bossStats[b.id]?.wins ?? 0) > 0).map((b) => b.id),
-      );
+  const clearedSet = new Set<string>(clearedStageIds ?? []);
+  for (const boss of BOSS_PROFILES) {
+    if ((bossStats[boss.id]?.wins ?? 0) > 0) {
+      clearedSet.add(boss.id);
+    }
+  }
   let highest = 1;
   for (const boss of BOSS_PROFILES) {
     const unlocked = !boss.unlockRequirementBossId || clearedSet.has(boss.unlockRequirementBossId);
@@ -427,23 +438,93 @@ function formatWinRateText(wins: number, losses: number): string {
   return `${Math.round((wins / total) * 100)}%`;
 }
 
+export function emptyAggregateStatsTotals(): AggregateStatsTotals {
+  return {
+    totalWins: 0,
+    totalLosses: 0,
+    totalSpankedBoss: 0,
+    totalSpankedByBoss: 0,
+    totalUltimateSpankedBoss: 0,
+    totalUltimateSpankedByBoss: 0,
+  };
+}
+
+export function computeStatsBaselineOffset(
+  account: PlayerAccountRecord | null,
+  localBossStats: Record<string, BossRecordStats>,
+): AggregateStatsTotals {
+  if (!account) return emptyAggregateStatsTotals();
+  const agg = computeAggregateStats(localBossStats);
+  const explicit = account.statsBaselineOffset;
+  return {
+    totalWins: Math.max(
+      Math.max(0, Number(explicit?.totalWins ?? 0) || 0),
+      Math.max(0, (Number(account.totalWins ?? 0) || 0) - agg.totalWins),
+    ),
+    totalLosses: Math.max(
+      Math.max(0, Number(explicit?.totalLosses ?? 0) || 0),
+      Math.max(0, (Number(account.totalLosses ?? 0) || 0) - agg.totalLosses),
+    ),
+    totalSpankedBoss: Math.max(
+      Math.max(0, Number(explicit?.totalSpankedBoss ?? 0) || 0),
+      Math.max(0, (Number(account.totalSpankedBoss ?? 0) || 0) - agg.totalSpankedBoss),
+    ),
+    totalSpankedByBoss: Math.max(
+      Math.max(0, Number(explicit?.totalSpankedByBoss ?? 0) || 0),
+      Math.max(0, (Number(account.totalSpankedByBoss ?? 0) || 0) - agg.totalSpankedByBoss),
+    ),
+    totalUltimateSpankedBoss: Math.max(
+      Math.max(0, Number(explicit?.totalUltimateSpankedBoss ?? 0) || 0),
+      Math.max(
+        0,
+        (Number(account.totalUltimateSpankedBoss ?? 0) || 0) - agg.totalUltimateSpankedBoss,
+      ),
+    ),
+    totalUltimateSpankedByBoss: Math.max(
+      Math.max(0, Number(explicit?.totalUltimateSpankedByBoss ?? 0) || 0),
+      Math.max(
+        0,
+        (Number(account.totalUltimateSpankedByBoss ?? 0) || 0) - agg.totalUltimateSpankedByBoss,
+      ),
+    ),
+  };
+}
+
 function serializeRecordToCleanRow(record: PlayerAccountRecord): (string | number)[] {
-  const hasDetailStats = Object.keys(record.bossStats ?? {}).length > 0;
-  const agg = hasDetailStats
-    ? computeAggregateStats(record.bossStats)
-    : {
-        totalWins: record.totalWins,
-        totalLosses: record.totalLosses,
-        totalSpankedBoss: record.totalSpankedBoss,
-        totalSpankedByBoss: record.totalSpankedByBoss,
-        totalUltimateSpankedBoss: record.totalUltimateSpankedBoss ?? 0,
-        totalUltimateSpankedByBoss: record.totalUltimateSpankedByBoss ?? 0,
-      };
-  const highestStage = record.clearedStageIds
-    ? computeHighestUnlockedStage(record.bossStats, record.clearedStageIds)
-    : hasDetailStats
-      ? computeHighestUnlockedStage(record.bossStats)
-      : Math.max(1, record.highestUnlockedStage || 1);
+  const detailAgg = computeAggregateStats(record.bossStats ?? {});
+  const offset = record.statsBaselineOffset;
+  const agg: AggregateStatsTotals = {
+    totalWins: Math.max(
+      detailAgg.totalWins + Math.max(0, Number(offset?.totalWins ?? 0) || 0),
+      Math.max(0, Number(record.totalWins ?? 0) || 0),
+    ),
+    totalLosses: Math.max(
+      detailAgg.totalLosses + Math.max(0, Number(offset?.totalLosses ?? 0) || 0),
+      Math.max(0, Number(record.totalLosses ?? 0) || 0),
+    ),
+    totalSpankedBoss: Math.max(
+      detailAgg.totalSpankedBoss + Math.max(0, Number(offset?.totalSpankedBoss ?? 0) || 0),
+      Math.max(0, Number(record.totalSpankedBoss ?? 0) || 0),
+    ),
+    totalSpankedByBoss: Math.max(
+      detailAgg.totalSpankedByBoss + Math.max(0, Number(offset?.totalSpankedByBoss ?? 0) || 0),
+      Math.max(0, Number(record.totalSpankedByBoss ?? 0) || 0),
+    ),
+    totalUltimateSpankedBoss: Math.max(
+      detailAgg.totalUltimateSpankedBoss +
+        Math.max(0, Number(offset?.totalUltimateSpankedBoss ?? 0) || 0),
+      Math.max(0, Number(record.totalUltimateSpankedBoss ?? 0) || 0),
+    ),
+    totalUltimateSpankedByBoss: Math.max(
+      detailAgg.totalUltimateSpankedByBoss +
+        Math.max(0, Number(offset?.totalUltimateSpankedByBoss ?? 0) || 0),
+      Math.max(0, Number(record.totalUltimateSpankedByBoss ?? 0) || 0),
+    ),
+  };
+  const highestStage = Math.max(
+    Math.max(1, record.highestUnlockedStage || 1),
+    computeHighestUnlockedStage(record.bossStats, record.clearedStageIds),
+  );
   const roleName = getProtagonistById(record.selectedProtagonistId).name;
 
   return [
@@ -1399,12 +1480,20 @@ export function mergePlayerLists(
       Array.isArray(local.clearedStageIds) ||
       (local.history?.length ?? 0) > 0;
 
+    const unionCleared = Array.from(
+      new Set([
+        ...(Array.isArray(existing.clearedStageIds) ? existing.clearedStageIds : []),
+        ...(Array.isArray(local.clearedStageIds) ? local.clearedStageIds : []),
+      ]),
+    );
+
     if (
       localMatches > sheetMatches ||
       (localMatches === sheetMatches && localTime >= sheetTime)
     ) {
       map.set(key, {
         ...local,
+        clearedStageIds: unionCleared.length > 0 ? unionCleared : local.clearedStageIds,
         highestUnlockedStage: Math.max(
           existing.highestUnlockedStage || 1,
           local.highestUnlockedStage || 1,
@@ -1416,16 +1505,16 @@ export function mergePlayerLists(
       const safeProtagonistId = /^protag_/.test(existing.selectedProtagonistId || '')
         ? existing.selectedProtagonistId
         : local.selectedProtagonistId;
+      const mergedBossStats =
+        Object.keys(local.bossStats ?? {}).length > 0
+          ? local.bossStats
+          : existing.bossStats;
       map.set(key, {
         ...existing,
         selectedProtagonistId: safeProtagonistId,
-        clearedStageIds: Array.isArray(local.clearedStageIds)
-          ? local.clearedStageIds
-          : existing.clearedStageIds,
-        bossStats:
-          Object.keys(local.bossStats ?? {}).length > 0
-            ? local.bossStats
-            : existing.bossStats,
+        clearedStageIds: unionCleared.length > 0 ? unionCleared : local.clearedStageIds,
+        bossStats: mergedBossStats,
+        statsBaselineOffset: computeStatsBaselineOffset(existing, mergedBossStats),
         protagonistPunishMap:
           local.protagonistPunishMap ?? existing.protagonistPunishMap,
         history: (local.history?.length ?? 0) > 0 ? local.history : existing.history,
@@ -1615,6 +1704,7 @@ export async function syncPlayerToRemoteSheet(
     await fetch(endpoint, {
       method: 'POST',
       mode: 'no-cors',
+      keepalive: true,
       redirect: 'follow',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
@@ -1641,6 +1731,7 @@ export async function syncMatchLogToRemoteSheet(
     await fetch(endpoint, {
       method: 'POST',
       mode: 'no-cors',
+      keepalive: true,
       redirect: 'follow',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
@@ -1667,6 +1758,7 @@ export async function syncLineupLogToRemoteSheet(
     await fetch(endpoint, {
       method: 'POST',
       mode: 'no-cors',
+      keepalive: true,
       redirect: 'follow',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
@@ -1802,7 +1894,7 @@ function doPost(e) {
     if (data.action === 'upsertStats' && data.username && Array.isArray(data.row)) {
       var sheet = ss.getSheetByName('玩家統計比較') || ss.insertSheet('玩家統計比較');
       var headers = ['帳號','暱稱','學歷','就學狀態','性別','出戰角色','全員失敗次數','總通關場','總失敗場','通關率','打屁股次數','被打屁股次數','終極打屁股次數','被終極打屁股次數','最高突破關卡','建立時間','最後更新時間','安全驗證','社群帳號'];
-      if (sheet.getLastRow() === 0 || String(sheet.getRange(1, 14).getValue()).trim() !== '被終極打屁股次數' || String(sheet.getRange(1, 18).getValue()).trim() !== '安全驗證' || String(sheet.getRange(1, 19).getValue()).trim() !== '社群帳號') {
+      if (sheet.getLastRow() === 0 || String(sheet.getRange(1, 11).getValue()).trim() !== '打屁股次數' || String(sheet.getRange(1, 13).getValue()).trim() !== '終極打屁股次數' || String(sheet.getRange(1, 14).getValue()).trim() !== '被終極打屁股次數' || String(sheet.getRange(1, 18).getValue()).trim() !== '安全驗證' || String(sheet.getRange(1, 19).getValue()).trim() !== '社群帳號') {
         sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
       }
       var row = data.row.slice(0);

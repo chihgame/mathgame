@@ -183,7 +183,6 @@ export const PlayerInspectorModal: React.FC<PlayerInspectorModalProps> = ({
   const activeMonologue = getProtagonistLobbyMonologue(activeProtag.id, activeProtagStatus);
 
   const playerClearedSet = new Set<string>(player?.clearedStageIds ?? []);
-  const hasExplicitClearedIds = (player?.clearedStageIds?.length ?? 0) > 0;
   const highestUnlockedStage = Math.max(1, Number(player?.highestUnlockedStage ?? 1) || 1);
 
   return (
@@ -449,12 +448,15 @@ export const PlayerInspectorModal: React.FC<PlayerInspectorModalProps> = ({
                       const reqBoss = boss.unlockRequirementBossId
                         ? BOSS_PROFILES.find((b) => b.id === boss.unlockRequirementBossId) ?? null
                         : null;
-                      const isUnlocked = hasExplicitClearedIds
-                        ? !reqBoss || playerClearedSet.has(reqBoss.id)
-                        : boss.stageNumber <= highestUnlockedStage;
-                      const isClearedInCurrentRun = hasExplicitClearedIds
-                        ? playerClearedSet.has(boss.id)
-                        : boss.stageNumber < highestUnlockedStage;
+                      const isUnlocked =
+                        !reqBoss ||
+                        playerClearedSet.has(reqBoss.id) ||
+                        (bossStats[reqBoss.id]?.wins ?? 0) > 0 ||
+                        boss.stageNumber <= highestUnlockedStage;
+                      const isClearedInCurrentRun =
+                        playerClearedSet.has(boss.id) ||
+                        (bossStats[boss.id]?.wins ?? 0) > 0 ||
+                        boss.stageNumber < highestUnlockedStage;
                       const stageSec = Math.round(boss.questionTimeMs / 1000);
                       const ultimateCount = stats.ultimateSpankedByBoss ?? 0;
                       const normalSpankCount = stats.spankedByBoss;

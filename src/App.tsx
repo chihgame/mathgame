@@ -122,6 +122,7 @@ import {
   type MultiplayerRoom,
 } from './utils/firebaseMultiplayer';
 import {
+  type AggregateStatsTotals,
   type PlayerAccountRecord,
   type SheetConnectionInfo,
   type SheetLineupLogEntry,
@@ -131,6 +132,8 @@ import {
   LAST_USED_USERNAME_KEY,
   computeAggregateStats,
   computeHighestUnlockedStage,
+  computeStatsBaselineOffset,
+  emptyAggregateStatsTotals,
   fetchRemoteSheetPlayers,
   loadLastSheetLink,
   loadLocalAccounts,
@@ -250,20 +253,23 @@ function loadSavedQuestionDeckState(): SavedQuestionDeckState {
 
 function deriveInitialClearedStageIds(account: PlayerAccountRecord | null): string[] {
   if (!account) return [];
-  const fromStats = BOSS_PROFILES.filter((b) => (account.bossStats?.[b.id]?.wins ?? 0) > 0).map(
-    (b) => b.id,
+  const merged = new Set<string>(
+    Array.isArray(account.clearedStageIds) ? account.clearedStageIds : [],
   );
-  if (Array.isArray(account.clearedStageIds)) {
-    return account.clearedStageIds;
-  }
-  if (fromStats.length > 0) {
-    return fromStats;
+  for (const boss of BOSS_PROFILES) {
+    if ((account.bossStats?.[boss.id]?.wins ?? 0) > 0) {
+      merged.add(boss.id);
+    }
   }
   const highestStage = Math.max(1, Number(account.highestUnlockedStage ?? 1) || 1);
   if (highestStage > 1) {
-    return BOSS_PROFILES.filter((b) => b.stageNumber < highestStage).map((b) => b.id);
+    for (const boss of BOSS_PROFILES) {
+      if (boss.stageNumber < highestStage) {
+        merged.add(boss.id);
+      }
+    }
   }
-  return [];
+  return Array.from(merged);
 }
 
 function deriveLastDefeatingBossId(
@@ -356,6 +362,21 @@ export default function App() {
       }
     } catch {}
     return {};
+  });
+
+  const [statsBaselineOffset, setStatsBaselineOffset] = useState<AggregateStatsTotals>(() => {
+    try {
+      const savedUser = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim()?.toLowerCase();
+      if (savedUser) {
+        const accounts = loadLocalAccounts();
+        const found = accounts.find((a) => a.username.toLowerCase() === savedUser) ?? null;
+        const normalizedStats = found?.bossStats
+          ? normalizeSeparatedBossStats(found.bossStats, found.statsSeparatedV2)
+          : {};
+        return computeStatsBaselineOffset(found, normalizedStats);
+      }
+    } catch {}
+    return emptyAggregateStatsTotals();
   });
 
   const [clearedStageIds, setClearedStageIds] = useState<string[]>(() => {
@@ -476,12 +497,7 @@ export default function App() {
 
   const liveActiveAccount = useMemo<PlayerAccountRecord | null>(() => {
     if (!activeAccount) return null;
-    const hasBossDetails = Object.keys(bossStats).length > 0;
     const agg = computeAggregateStats(bossStats);
-    const keepRemoteTotals =
-      !hasBossDetails &&
-      (activeAccount.totalWins + activeAccount.totalLosses > 0 ||
-        (activeAccount.totalSpankedBoss ?? 0) + (activeAccount.totalSpankedByBoss ?? 0) > 0);
     return {
       ...activeAccount,
       nickname: playerName.trim() || activeAccount.nickname,
@@ -491,26 +507,21 @@ export default function App() {
       clearedStageIds,
       bossCashMap: {},
       bossStats,
+      statsBaselineOffset,
       protagonistPunishMap,
       history: history.slice(0, 40),
-      totalWins: keepRemoteTotals ? activeAccount.totalWins : agg.totalWins,
-      totalLosses: keepRemoteTotals ? activeAccount.totalLosses : agg.totalLosses,
-      totalSpankedBoss: keepRemoteTotals
-        ? activeAccount.totalSpankedBoss
-        : agg.totalSpankedBoss,
-      totalSpankedByBoss: keepRemoteTotals
-        ? activeAccount.totalSpankedByBoss
-        : agg.totalSpankedByBoss,
-      totalUltimateSpankedBoss: keepRemoteTotals
-        ? (activeAccount.totalUltimateSpankedBoss ?? 0)
-        : agg.totalUltimateSpankedBoss,
-      totalUltimateSpankedByBoss: keepRemoteTotals
-        ? (activeAccount.totalUltimateSpankedByBoss ?? 0)
-        : agg.totalUltimateSpankedByBoss,
+      totalWins: statsBaselineOffset.totalWins + agg.totalWins,
+      totalLosses: statsBaselineOffset.totalLosses + agg.totalLosses,
+      totalSpankedBoss: statsBaselineOffset.totalSpankedBoss + agg.totalSpankedBoss,
+      totalSpankedByBoss: statsBaselineOffset.totalSpankedByBoss + agg.totalSpankedByBoss,
+      totalUltimateSpankedBoss:
+        statsBaselineOffset.totalUltimateSpankedBoss + agg.totalUltimateSpankedBoss,
+      totalUltimateSpankedByBoss:
+        statsBaselineOffset.totalUltimateSpankedByBoss + agg.totalUltimateSpankedByBoss,
       statsSeparatedV2: true,
       highestUnlockedStage: Math.max(
         highestUnlockedStage,
-        keepRemoteTotals ? activeAccount.highestUnlockedStage || 1 : 1,
+        activeAccount.highestUnlockedStage || 1,
       ),
     };
   }, [
@@ -520,6 +531,7 @@ export default function App() {
     allDefeatedCount,
     clearedStageIds,
     bossStats,
+    statsBaselineOffset,
     protagonistPunishMap,
     history,
     highestUnlockedStage,
@@ -579,8 +591,18 @@ export default function App() {
         if (parsed.playerName) {
           setPlayerName(parsed.playerName);
         }
-        if (Array.isArray(parsed.clearedStageIds)) {
-          setClearedStageIds(parsed.clearedStageIds);
+        if (Array.isArray(parsed.clearedStageIds) || (parsed.bossStats && typeof parsed.bossStats === 'object')) {
+          const restoredSet = new Set<string>(
+            Array.isArray(parsed.clearedStageIds) ? parsed.clearedStageIds : [],
+          );
+          if (parsed.bossStats && typeof parsed.bossStats === 'object') {
+            for (const b of BOSS_PROFILES) {
+              if ((parsed.bossStats[b.id]?.wins ?? 0) > 0) {
+                restoredSet.add(b.id);
+              }
+            }
+          }
+          setClearedStageIds((prev) => Array.from(new Set([...prev, ...restoredSet])));
         }
         if (typeof parsed.allDefeatedCount === 'number' && Number.isFinite(parsed.allDefeatedCount)) {
           setAllDefeatedCount(Math.max(0, Math.round(parsed.allDefeatedCount)));
@@ -1212,6 +1234,7 @@ export default function App() {
         prev.includes(snapshot.boss.id) ? prev : [...prev, snapshot.boss.id],
       );
 
+      forceImmediateSyncRef.current = true;
       recordOutcomeStats(snapshot.boss.id, 'WIN', false);
 
       appendHistoryRecord({
@@ -1557,7 +1580,10 @@ export default function App() {
       }
 
       // Immediately log & sync the loss to Google Sheets BEFORE punishment ends so exiting early still updates Sheets
-      if (mpRoom.phase === 'PUNISHMENT' && mpRecordedLossRoomRef.current !== mpRoom.code) {
+      if (
+        (mpRoom.phase === 'PUNISHMENT' || mpRoom.phase === 'LINEUP_PUNISH') &&
+        mpRecordedLossRoomRef.current !== mpRoom.code
+      ) {
         mpRecordedLossRoomRef.current = mpRoom.code;
         if (mpRecordedLossStatRoomRef.current !== mpRoom.code) {
           mpRecordedLossStatRoomRef.current = mpRoom.code;
@@ -1587,6 +1613,38 @@ export default function App() {
           failedQuestions: formatFailedQuestionsSummary(mpWrongReviewsRef.current),
         });
       }
+    }
+
+    // Immediately log & sync the WINNER's victory + spank/ultimate-spank count when entering PUNISHMENT/LINEUP_PUNISH
+    if (
+      (mpRoom.phase === 'PUNISHMENT' || mpRoom.phase === 'LINEUP_PUNISH') &&
+      isParticipant &&
+      mpRoom.winnerUid === mpSessionUid &&
+      mpRoom.endReason === 'HEARTS_DEPLETED' &&
+      mpRoom.settlement.targetPunishHits > 0 &&
+      mpRecordedWinStatRoomRef.current !== mpRoom.code
+    ) {
+      mpRecordedWinStatRoomRef.current = mpRoom.code;
+      const isUltWin = Boolean(mpRoom.settlement.isUltimateDefeat);
+      recordOutcomeStats('mp_pvp', 'WIN', isUltWin, true);
+      const recId = `mp_${mpRoom.code}`;
+      mpRecordedRoomRef.current = `${mpRoom.code}_WIN_LOGGED`;
+      forceImmediateSyncRef.current = true;
+      appendHistoryRecord({
+        id: recId,
+        timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+        recordedAt: new Date().toLocaleString('zh-TW', { hour12: false }),
+        mode: '真人連線',
+        opponentName: `${oppSlot.name}（連線對手）`,
+        result: 'WIN',
+        bankruptPunished: true,
+        isUltimatePunishment: isUltWin,
+        heartsRemaining: mySlot.hearts,
+        correctCount: mySlot.correctCount,
+        cashAfter: mySlot.hearts,
+        tauntComment: `擊敗對手 ${oppSlot.name}（答對 ${mySlot.correctCount} vs ${oppSlot.correctCount} 題），正在執行${isUltWin ? '終極打屁股' : '打屁股'}懲罰！`,
+        failedQuestions: formatFailedQuestionsSummary(mpWrongReviewsRef.current),
+      });
     }
 
     if (mpRoom.phase === 'SUMMARY' && isParticipant) {
@@ -1625,6 +1683,7 @@ export default function App() {
       const sig = `${mpRoom.code}_SUM`;
       if (mpRecordedRoomRef.current !== sig) {
         const alreadyLoggedOnPunish = mpRecordedRoomRef.current === `${mpRoom.code}_LOSS_LOGGED`;
+        const alreadyLoggedWinOnPunish = mpRecordedRoomRef.current === `${mpRoom.code}_WIN_LOGGED`;
         mpRecordedRoomRef.current = sig;
         const isTie = mpRoom.endReason === 'COMPLETED_TIE';
         const isWin = !isTie && mpRoom.winnerUid === mpSessionUid;
@@ -1636,9 +1695,11 @@ export default function App() {
         const isUlt = punished && Boolean(mpRoom.settlement.isUltimateDefeat);
         if (outcome === 'WIN' && mpRecordedWinStatRoomRef.current !== mpRoom.code) {
           mpRecordedWinStatRoomRef.current = mpRoom.code;
+          forceImmediateSyncRef.current = true;
           recordOutcomeStats('mp_pvp', 'WIN', isUlt, punished);
         } else if (outcome === 'LOSS' && mpRecordedLossStatRoomRef.current !== mpRoom.code) {
           mpRecordedLossStatRoomRef.current = mpRoom.code;
+          forceImmediateSyncRef.current = true;
           recordOutcomeStats('mp_pvp', 'LOSS', isUlt, punished);
         }
         const lastTaunt = mpRoom.punishLog[mpRoom.punishLog.length - 1];
@@ -1654,7 +1715,10 @@ export default function App() {
                   lastTaunt ? `｜對手嘲諷：${lastTaunt}` : ''
                 }${lineupSuffix}`;
 
-        if (alreadyLoggedOnPunish && outcome === 'LOSS') {
+        if (
+          (alreadyLoggedOnPunish && outcome === 'LOSS') ||
+          (alreadyLoggedWinOnPunish && outcome === 'WIN')
+        ) {
           const recId = `mp_${mpRoom.code}`;
           forceImmediateSyncRef.current = true;
           setHistory((prev) =>
@@ -1669,7 +1733,7 @@ export default function App() {
             ),
           );
         } else {
-          if (outcome === 'LOSS') forceImmediateSyncRef.current = true;
+          if (outcome === 'WIN' || outcome === 'LOSS') forceImmediateSyncRef.current = true;
           appendHistoryRecord({
             id: `mp_${mpRoom.code}`,
             timestamp: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
@@ -1796,7 +1860,12 @@ export default function App() {
 
   const startBossMatch = useCallback(
     (boss: BossProfile) => {
-      const unlocked = !boss.unlockRequirementBossId || clearedStageIds.includes(boss.unlockRequirementBossId);
+      const reqBossId = boss.unlockRequirementBossId;
+      const unlocked =
+        !reqBossId ||
+        clearedStageIds.includes(reqBossId) ||
+        (bossStats[reqBossId]?.wins ?? 0) > 0 ||
+        boss.stageNumber <= highestUnlockedStage;
       const currentProtagStatus = protagonistPunishMap[selectedProtagonistId] ?? 'NORMAL';
       if (!unlocked || currentProtagStatus !== 'NORMAL' || allProtagonistsDefeated) return;
 
@@ -1903,6 +1972,8 @@ export default function App() {
     },
     [
       clearedStageIds,
+      bossStats,
+      highestUnlockedStage,
       protagonistPunishMap,
       selectedProtagonistId,
       allProtagonistsDefeated,
@@ -2017,7 +2088,6 @@ export default function App() {
   const handleRestartAll = useCallback(() => {
     clearMatchTimers();
     setMathMatch(null);
-    setClearedStageIds([]);
     setProtagonistPunishMap({});
     setSelectedProtagonistId(DEFAULT_PROTAGONIST.id);
     setShowAllDefeatedScreen(false);
@@ -2109,6 +2179,7 @@ export default function App() {
     setSelectedProtagonistId(DEFAULT_PROTAGONIST.id);
     setClearedStageIds([]);
     setBossStats({});
+    setStatsBaselineOffset(emptyAggregateStatsTotals());
     setProtagonistPunishMap({});
     setAllDefeatedCount(0);
     setHistory([]);
@@ -2150,10 +2221,15 @@ export default function App() {
       localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, account.username);
       localStorage.setItem(LAST_USED_USERNAME_KEY, account.username);
     } catch {}
+    const normalizedAccountBossStats = normalizeSeparatedBossStats(
+      account.bossStats ?? {},
+      account.statsSeparatedV2,
+    );
     setActiveAccount(account);
     setSelectedProtagonistId(getProtagonistById(account.selectedProtagonistId).id);
     setPlayerName(account.nickname || account.username);
-    setBossStats(normalizeSeparatedBossStats(account.bossStats ?? {}, account.statsSeparatedV2));
+    setBossStats(normalizedAccountBossStats);
+    setStatsBaselineOffset(computeStatsBaselineOffset(account, normalizedAccountBossStats));
     setClearedStageIds(deriveInitialClearedStageIds(account));
     setProtagonistPunishMap(account.protagonistPunishMap ?? {});
     setAllDefeatedCount(Math.max(0, Math.round(account.allDefeatedCount ?? 0)));
@@ -3597,8 +3673,15 @@ export default function App() {
                 const reqBoss = boss.unlockRequirementBossId
                   ? BOSS_PROFILES.find((b) => b.id === boss.unlockRequirementBossId) ?? null
                   : null;
-                const isUnlocked = !reqBoss || clearedStageIds.includes(reqBoss.id);
-                const isClearedInCurrentRun = clearedStageIds.includes(boss.id);
+                const isUnlocked =
+                  !reqBoss ||
+                  clearedStageIds.includes(reqBoss.id) ||
+                  (bossStats[reqBoss.id]?.wins ?? 0) > 0 ||
+                  boss.stageNumber <= highestUnlockedStage;
+                const isClearedInCurrentRun =
+                  clearedStageIds.includes(boss.id) ||
+                  stats.wins > 0 ||
+                  boss.stageNumber < highestUnlockedStage;
                 const stageSec = Math.round(boss.questionTimeMs / 1000);
                 const canStartStage =
                   isUnlocked && !isSelectedDefeated && !allProtagonistsDefeated;
@@ -3968,12 +4051,20 @@ export default function App() {
                   bossStats={bossStats}
                   allDefeatedCount={allDefeatedCount}
                   accountTotals={{
-                    totalWins: activeAccount.totalWins ?? 0,
-                    totalLosses: activeAccount.totalLosses ?? 0,
-                    totalSpankedBoss: activeAccount.totalSpankedBoss ?? 0,
-                    totalUltimateSpankedBoss: activeAccount.totalUltimateSpankedBoss ?? 0,
-                    totalSpankedByBoss: activeAccount.totalSpankedByBoss ?? 0,
-                    totalUltimateSpankedByBoss: activeAccount.totalUltimateSpankedByBoss ?? 0,
+                    totalWins: liveActiveAccount?.totalWins ?? activeAccount.totalWins ?? 0,
+                    totalLosses: liveActiveAccount?.totalLosses ?? activeAccount.totalLosses ?? 0,
+                    totalSpankedBoss:
+                      liveActiveAccount?.totalSpankedBoss ?? activeAccount.totalSpankedBoss ?? 0,
+                    totalUltimateSpankedBoss:
+                      liveActiveAccount?.totalUltimateSpankedBoss ??
+                      activeAccount.totalUltimateSpankedBoss ??
+                      0,
+                    totalSpankedByBoss:
+                      liveActiveAccount?.totalSpankedByBoss ?? activeAccount.totalSpankedByBoss ?? 0,
+                    totalUltimateSpankedByBoss:
+                      liveActiveAccount?.totalUltimateSpankedByBoss ??
+                      activeAccount.totalUltimateSpankedByBoss ??
+                      0,
                   }}
                 />
               </div>

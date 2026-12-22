@@ -124,21 +124,20 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
       </div>
 
       {/* Top KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-2xl border border-slate-700/80 bg-[#0E1629] p-5">
           <div className="flex items-center justify-between text-xs font-bold text-slate-400">
             <span>登錄玩家總數</span>
             <Users className="h-4 w-4 text-amber-400" />
           </div>
           <div className="mt-2 font-mono-num text-3xl font-black text-white">
-            {totalPlayers} 位
+            {totalPlayers}
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            累計全員失敗{' '}
+            全員失敗{' '}
             <span className="font-mono-num font-bold text-rose-300">
               {summary.overall.totalAllDefeated}
-            </span>{' '}
-            次
+            </span>
           </div>
         </div>
 
@@ -159,47 +158,47 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
             </div>
           </div>
           <div className="mt-1 flex justify-between text-[11px] text-slate-400">
-            <span>正在就讀 {studyingPct}%</span>
-            <span>已經畢業 {graduatedPct}%</span>
+            <span>{studyingPct}%</span>
+            <span>{graduatedPct}%</span>
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-700/80 bg-[#0E1629] p-5">
-          <div className="flex items-center justify-between text-xs font-bold text-slate-400">
-            <span>總對戰場次與勝率</span>
+        <div className="rounded-2xl border border-emerald-500/35 bg-[#0E1629] p-5">
+          <div className="flex items-center justify-between text-xs font-bold text-emerald-300">
+            <span>總勝場 / 總敗場</span>
             <Swords className="h-4 w-4 text-emerald-400" />
           </div>
-          <div className="mt-2 font-mono-num text-3xl font-black text-white">
-            {summary.overall.totalWins + summary.overall.totalLosses} 場
+          <div className="mt-2 flex items-baseline gap-2 font-mono-num text-2xl font-black">
+            <span className="text-emerald-400">{summary.overall.totalWins}</span>
+            <span className="text-slate-500">/</span>
+            <span className="text-rose-400">{summary.overall.totalLosses}</span>
           </div>
-          <div className="mt-1 text-xs text-slate-300">
-            總勝率{' '}
-            <span className="font-mono-num font-black text-emerald-400">
-              {calcWinRate(summary.overall.totalWins, summary.overall.totalLosses)}
-            </span>
-            （{summary.overall.totalWins}勝 {summary.overall.totalLosses}敗）
+          <div className="mt-1 font-mono-num text-xs text-slate-300">
+            勝率 {calcWinRate(summary.overall.totalWins, summary.overall.totalLosses)}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-700/80 bg-[#0E1629] p-5">
-          <div className="flex items-center justify-between text-xs font-bold text-slate-400">
-            <span>懲罰累計統計（一般 / 終極分開）</span>
-            <Award className="h-4 w-4 text-rose-400" />
+        <div className="rounded-2xl border border-teal-500/35 bg-[#0E1629] p-5">
+          <div className="flex items-center justify-between text-xs font-bold text-teal-300">
+            <span>打屁股 / 終極打屁股</span>
+            <Award className="h-4 w-4 text-teal-300" />
           </div>
-          <div className="mt-2 flex items-baseline gap-3 font-mono-num text-xl font-black">
-            <span className="text-emerald-400">打 {summary.overall.totalSpankedBoss}</span>
-            <span className="text-rose-400">被打 {summary.overall.totalSpankedByBoss}</span>
+          <div className="mt-2 flex items-baseline gap-2 font-mono-num text-2xl font-black">
+            <span className="text-teal-300">{summary.overall.totalSpankedBoss}</span>
+            <span className="text-slate-500">/</span>
+            <span className="text-amber-300">{summary.overall.totalUltimateSpankedBoss}</span>
           </div>
-          <div className="mt-1 text-xs text-slate-400">
-            終極打屁股：打{' '}
-            <span className="font-mono-num font-bold text-amber-300">
-              {summary.overall.totalUltimateSpankedBoss}
-            </span>{' '}
-            / 被打{' '}
-            <span className="font-mono-num font-bold text-fuchsia-300">
-              {summary.overall.totalUltimateSpankedByBoss}
-            </span>{' '}
-            次
+        </div>
+
+        <div className="rounded-2xl border border-fuchsia-500/35 bg-[#0E1629] p-5">
+          <div className="flex items-center justify-between text-xs font-bold text-fuchsia-300">
+            <span>被打屁股 / 被終極打屁股</span>
+            <Award className="h-4 w-4 text-fuchsia-400" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2 font-mono-num text-2xl font-black">
+            <span className="text-rose-400">{summary.overall.totalSpankedByBoss}</span>
+            <span className="text-slate-500">/</span>
+            <span className="text-fuchsia-300">{summary.overall.totalUltimateSpankedByBoss}</span>
           </div>
         </div>
       </div>
@@ -260,11 +259,19 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                     </div>
                   </div>
                   <div className="rounded-lg bg-[#162038] p-2.5">
-                    <div className="text-slate-400">一般打 / 一般被打</div>
+                    <div className="text-slate-400">打屁股 / 終極打屁股</div>
                     <div className="mt-0.5 font-mono-num text-sm font-black">
-                      <span className="text-emerald-400">{g.totalSpankedBoss}</span>
+                      <span className="text-teal-300">{g.totalSpankedBoss}</span>
                       <span className="mx-1 text-slate-500">/</span>
+                      <span className="text-amber-300">{g.totalUltimateSpankedBoss}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#162038] p-2.5">
+                    <div className="text-slate-400">被打屁股 / 被終極打屁股</div>
+                    <div className="mt-0.5 font-mono-num text-sm font-black">
                       <span className="text-rose-400">{g.totalSpankedByBoss}</span>
+                      <span className="mx-1 text-slate-500">/</span>
+                      <span className="text-fuchsia-300">{g.totalUltimateSpankedByBoss}</span>
                     </div>
                   </div>
                 </div>
@@ -374,11 +381,15 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                   <th className="py-2 px-2 font-bold">學歷</th>
                   <th className="py-2 px-2 font-bold">就學狀態</th>
                   <th className="py-2 px-2 font-bold">性別</th>
-                  <th className="py-2 px-2 text-right font-bold">通關 / 失敗（通關率）</th>
-                  <th className="py-2 px-2 text-right font-bold">打 / 終極打</th>
-                  <th className="py-2 px-2 text-right font-bold">一般被打 / 被終極打</th>
+                  <th className="py-2 px-2 text-right font-bold text-emerald-300">勝場</th>
+                  <th className="py-2 px-2 text-right font-bold text-rose-300">敗場</th>
+                  <th className="py-2 px-2 text-right font-bold">勝率</th>
+                  <th className="py-2 px-2 text-right font-bold text-teal-300">打屁股</th>
+                  <th className="py-2 px-2 text-right font-bold text-amber-300">終極打屁股</th>
+                  <th className="py-2 px-2 text-right font-bold text-rose-400">被打屁股</th>
+                  <th className="py-2 px-2 text-right font-bold text-fuchsia-300">被終極打屁股</th>
                   <th className="py-2 px-2 text-right font-bold">最高關卡</th>
-                  <th className="py-2 pl-2 text-right font-bold">全員失敗次數</th>
+                  <th className="py-2 pl-2 text-right font-bold">全員失敗</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -407,24 +418,32 @@ export const StatisticsDashboard: React.FC<StatisticsDashboardProps> = ({
                         </span>
                       </td>
                       <td className="py-2.5 px-2 text-slate-300">{p.gender}</td>
+                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-emerald-400">
+                        {p.totalWins}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-rose-400">
+                        {p.totalLosses}
+                      </td>
                       <td className="py-2.5 px-2 text-right font-mono-num text-slate-200">
-                        {p.totalWins}勝 {p.totalLosses}敗 ({calcWinRate(p.totalWins, p.totalLosses)})
+                        {calcWinRate(p.totalWins, p.totalLosses)}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-num">
-                        <span className="text-emerald-400">{p.totalSpankedBoss}</span>
-                        <span className="mx-1 text-slate-500">/</span>
-                        <span className="text-amber-300">{p.totalUltimateSpankedBoss ?? 0}</span>
+                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-teal-300">
+                        {p.totalSpankedBoss}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-num">
-                        <span className="text-rose-400">{p.totalSpankedByBoss}</span>
-                        <span className="mx-1 text-slate-500">/</span>
-                        <span className="text-fuchsia-300">{p.totalUltimateSpankedByBoss ?? 0}</span>
+                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-amber-300">
+                        {p.totalUltimateSpankedBoss ?? 0}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-rose-400">
+                        {p.totalSpankedByBoss}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-fuchsia-300">
+                        {p.totalUltimateSpankedByBoss ?? 0}
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono-num text-sky-300">
-                        第 {p.highestUnlockedStage} 關
+                        {p.highestUnlockedStage}
                       </td>
                       <td className="py-2.5 pl-2 text-right font-mono-num font-black text-amber-400">
-                        {p.allDefeatedCount ?? 0} 次
+                        {p.allDefeatedCount ?? 0}
                       </td>
                     </tr>
                   ))}
