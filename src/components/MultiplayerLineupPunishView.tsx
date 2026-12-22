@@ -69,6 +69,12 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
   const prevHitsRef = useRef<number>(syncedHits);
   const printSeqRef = useRef<number>(1);
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const outgoingMessageRef = useRef<string>('');
+  outgoingMessageRef.current = isWinner
+    ? customMessage.trim() || syncedMessage || selectedPreset || LINEUP_PRESET_MESSAGES[0]
+    : syncedMessage || selectedPreset || LINEUP_PRESET_MESSAGES[0];
 
   const totalSlots = protagonists.length || 6;
   const clampedHits = Math.max(0, Math.min(totalSlots, syncedHits));
@@ -135,23 +141,32 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
     }
   }, [clampedHits, triggerVisualStrike]);
 
-  // Auto-takeover when winner goes idle so loser is never trapped
-  useEffect(() => {
-    if (!isAutoTakeover || allHit) return;
-    const t = window.setTimeout(() => {
-      onDeliverStrike(syncedMessage || selectedPreset);
-    }, 950);
-    return () => window.clearTimeout(t);
-  }, [isAutoTakeover, allHit, clampedHits, syncedMessage, selectedPreset, onDeliverStrike]);
+  const clampedHitsRef = useRef<number>(clampedHits);
+  clampedHitsRef.current = clampedHits;
+  const triggerVisualStrikeRef = useRef(triggerVisualStrike);
+  triggerVisualStrikeRef.current = triggerVisualStrike;
 
+  // Auto-takeover when winner goes idle so loser is never trapped — fast-completes atomically
   useEffect(() => {
-    if (!isAutoTakeover || !allHit || submittingFinish) return;
-    const t = window.setTimeout(() => {
+    if (!isAutoTakeover) return;
+    const startHit = clampedHitsRef.current;
+    if (startHit < totalSlots) {
+      for (let i = startHit; i < totalSlots; i++) {
+        triggerVisualStrikeRef.current(i);
+      }
+      prevHitsRef.current = totalSlots;
+    }
+    const triggerFastFinish = () => {
       setSubmittingFinish(true);
-      onComplete(syncedMessage || selectedPreset);
-    }, 1200);
-    return () => window.clearTimeout(t);
-  }, [isAutoTakeover, allHit, submittingFinish, syncedMessage, selectedPreset, onComplete]);
+      onCompleteRef.current(outgoingMessageRef.current);
+    };
+    const t = window.setTimeout(triggerFastFinish, 850);
+    const retry = window.setInterval(triggerFastFinish, 2400);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(retry);
+    };
+  }, [isAutoTakeover, totalSlots]);
 
   const handleSlapNext = () => {
     if (!isWinner || allHit) return;
@@ -199,13 +214,11 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
               : `${loserName} 的全部主角排隊受罰中`}
           </h2>
           <p className="mt-2 text-xs text-slate-200 sm:text-sm">
-            {allHit
-              ? '全員 6 位主角都已依序被打過屁股，這段讓人臉紅的小留言將收進對方的「排隊打屁股羞恥蓋章本」裡！'
-              : `目前排隊進度：${clampedHits} / ${totalSlots} 位 · ${
-                  isAutoTakeover
-                    ? '操作逾時，系統正在自動完成剩餘步驟'
-                    : `剩餘操作時間 ${remainSec} 秒`
-                }`}
+            {isAutoTakeover
+              ? '操作已逾時，系統正在快速完成全部排隊懲罰並寫入結算⋯⋯'
+              : allHit
+                ? `全員 6 位主角都已依序被打過屁股！請勝方確認羞恥蓋章留言並送出（剩餘 ${remainSec} 秒，逾時系統自動送出）`
+                : `目前排隊進度：${clampedHits} / ${totalSlots} 位 · 剩餘操作時間 ${remainSec} 秒`}
           </p>
         </div>
 
@@ -415,22 +428,32 @@ export const MultiplayerLineupPunishView: React.FC<MultiplayerLineupPunishViewPr
               ) : (
                 <button
                   type="button"
-                  disabled={submittingFinish}
+                  disabled={submittingFinish || isAutoTakeover}
                   onClick={handleFinish}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 px-8 py-3.5 text-sm font-black text-slate-950 shadow-lg transition-colors hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-70 sm:w-auto sm:text-base"
                 >
                   <Send className="h-4 w-4" />
-                  <span>{submittingFinish ? '正在蓋章寫入⋯⋯' : '蓋章寫入並檢視結算'}</span>
+                  <span>
+                    {submittingFinish || isAutoTakeover
+                      ? '正在蓋章寫入⋯⋯'
+                      : `蓋章寫入並檢視結算（剩 ${remainSec} 秒）`}
+                  </span>
                 </button>
               )
             ) : allHit ? (
-              <div className="flex items-center gap-2 text-sm font-bold text-emerald-300">
-                <CheckCircle2 className="h-5 w-5" />
-                <span>排隊懲罰已完成！等待勝方送出留言進入結算⋯⋯</span>
+              <div className="flex items-center gap-2 text-center text-sm font-bold text-emerald-300">
+                <CheckCircle2 className="h-5 w-5 shrink-0" />
+                <span>
+                  {isAutoTakeover
+                    ? '等待已逾時，系統正在自動蓋章寫入並進入結算⋯⋯'
+                    : `排隊懲罰已完成！等待勝方送出留言進入結算⋯⋯（剩 ${remainSec} 秒）`}
+                </span>
               </div>
             ) : (
               <div className="text-center text-sm font-bold text-fuchsia-200">
-                等待「{winnerName}」依序打完剩餘的 {totalSlots - clampedHits} 位主角⋯⋯
+                {isAutoTakeover
+                  ? '操作已逾時，系統正在快速完成排隊懲罰⋯⋯'
+                  : `等待「${winnerName}」依序打完剩餘的 ${totalSlots - clampedHits} 位主角⋯⋯（剩 ${remainSec} 秒）`}
               </div>
             )}
           </div>

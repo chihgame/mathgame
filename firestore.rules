@@ -164,7 +164,7 @@ service cloud.firestore {
     function canUpdatePunishment(e, d, changed) {
       return d.guestUid == e.guestUid && d.winnerUid == e.winnerUid && (
         (d.phase == 'PUNISHMENT' && e.loserAllDefeated == false && d.loserAllDefeated == true && changed.hasOnly(['loserAllDefeated', 'updatedAt']))
-        || (d.phase == 'PUNISHMENT' && e.punishHits < e.settlement.targetPunishHits && d.punishHits == e.punishHits + 1 && changed.hasOnly(['punishHits', 'punishLog', 'updatedAt']))
+        || (d.phase == 'PUNISHMENT' && e.punishHits < e.settlement.targetPunishHits && (d.punishHits == e.punishHits + 1 || d.punishHits == e.settlement.targetPunishHits) && changed.hasOnly(['punishHits', 'punishLog', 'updatedAt']))
         || (e.punishHits >= e.settlement.targetPunishHits && d.phase == 'LINEUP_PUNISH' && d.loserAllDefeated == true && changed.hasOnly(['phase', 'loserAllDefeated', 'updatedAt']))
         || (e.punishHits >= e.settlement.targetPunishHits && d.phase == 'SUMMARY' && changed.hasOnly(['phase', 'updatedAt']))
       );

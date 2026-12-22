@@ -116,6 +116,8 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
 
   const onStrikeRef = useRef(onStrike);
   onStrikeRef.current = onStrike;
+  const activePresetsRef = useRef(activePresets);
+  activePresetsRef.current = activePresets;
 
   useEffect(() => {
     return () => {
@@ -173,11 +175,12 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
   useEffect(() => {
     if (!autoStrikeEnabled || hits >= maxHits) return;
     const timer = setTimeout(() => {
-      const autoLine = activePresets[hits % activePresets.length];
+      const presets = activePresetsRef.current;
+      const autoLine = presets[hits % presets.length];
       onStrikeRef.current(autoLine);
     }, autoStrikeDelayMs);
     return () => clearTimeout(timer);
-  }, [autoStrikeEnabled, autoStrikeDelayMs, hits, maxHits, activePresets]);
+  }, [autoStrikeEnabled, autoStrikeDelayMs, hits, maxHits]);
 
   const completed = hits >= maxHits;
   const progressPct = Math.min(100, Math.round((hits / maxHits) * 100));
@@ -566,12 +569,14 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
             >
               <p className={`font-bold ${isWinnerPunishing ? 'text-emerald-200' : 'text-fuchsia-100'}`}>
                 {completed
-                  ? allProtagonistsDefeated
-                    ? '所有主角皆已挑戰失敗！'
-                    : `${victimName} 的小屁股已受罰完畢！`
+                  ? isMultiplayerMode && isAutoTakeoverActive
+                    ? '操作逾時，系統已快速完成全部懲罰！'
+                    : allProtagonistsDefeated
+                      ? '所有主角皆已挑戰失敗！'
+                      : `${victimName} 的小屁股已受罰完畢！`
                   : isMultiplayerMode
                     ? isAutoTakeoverActive
-                      ? '操作時間已到，系統自動接手打完剩餘掌數⋯⋯'
+                      ? '操作已逾時，系統正在快速完成懲罰⋯⋯'
                       : isMultiplayerWinnerView
                         ? `輪到你親手執行打屁股懲罰（剩 ${multiplayerRemainSec ?? 0} 秒）`
                         : `等待勝方「${punisherName}」親手懲罰你的小屁股⋯⋯（剩 ${multiplayerRemainSec ?? 0} 秒）`
@@ -583,17 +588,19 @@ export const PunishmentStage: React.FC<PunishmentStageProps> = ({
                 }`}
               >
                 {completed
-                  ? backButtonLabel
-                    ? '點擊下方按鈕進入最終戰果結算。'
-                    : allProtagonistsDefeated
-                      ? '請先返回關卡大廳，點擊大廳的按鈕進入全員結算畫面。'
-                      : '請返回大廳，挑選其他尚能應戰的主角繼續闖關！'
+                  ? isMultiplayerMode && isAutoTakeoverActive
+                    ? '即將自動進入結算畫面，或可直接點擊下方按鈕。'
+                    : backButtonLabel
+                      ? '點擊下方按鈕進入最終戰果結算。'
+                      : allProtagonistsDefeated
+                        ? '請先返回關卡大廳，點擊大廳的按鈕進入全員結算畫面。'
+                        : '請返回大廳，挑選其他尚能應戰的主角繼續闖關！'
                   : isMultiplayerMode
                     ? isAutoTakeoverActive
-                      ? '系統將自動完成剩餘懲罰，完成後即可離開。'
+                      ? '系統將立即完成所有剩餘懲罰，完成後自動前往結算。'
                       : isMultiplayerWinnerView
-                        ? '若倒數結束仍未點擊，系統將自動幫你打完所有懲罰。'
-                        : '勝方執行中，必須等親手打完或超時自動打完後才能退出。'
+                        ? '若倒數結束仍未完成，系統將自動快速完成剩餘懲罰。'
+                        : '勝方執行中，必須等親手打完或超時系統快速打完後才能退出。'
                     : '請稍候懲罰執行完成'}
               </p>
             </div>

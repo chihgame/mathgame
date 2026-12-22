@@ -1314,6 +1314,46 @@ export async function deliverMultiplayerPunishStrike(
   }
 }
 
+export async function fastCompleteMultiplayerPunishment(
+  roomCode: string,
+  presetLines: string[] = [],
+): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  const ref = doc(db, 'mp_rooms', code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const room = snap.data() as MultiplayerRoom;
+      if (room.phase !== 'PUNISHMENT') return;
+      const targetHits = Math.max(
+        1,
+        Math.min(GAME_CONFIG.ULTIMATE_PUNISH_HITS, room.settlement.targetPunishHits || GAME_CONFIG.MAX_PUNISH_HITS),
+      );
+      if (room.punishHits >= targetHits) return;
+
+      const addedLogs: string[] = [];
+      for (let h = room.punishHits; h < targetHits - 1; h++) {
+        const line = presetLines[h % Math.max(1, presetLines.length)]?.trim();
+        if (line) {
+          addedLogs.push(line.slice(0, 120));
+        }
+      }
+      addedLogs.push('「操作逾時，系統已快速完成剩餘打屁股懲罰！」');
+      const nextLog = [...room.punishLog, ...addedLogs].slice(-20);
+
+      tx.update(ref, {
+        punishHits: targetHits,
+        punishLog: nextLog,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `mp_rooms/${code}`);
+  }
+}
+
 export async function markRoomLoserAllDefeated(roomCode: string): Promise<void> {
   const code = roomCode.trim().toUpperCase();
   const ref = doc(db, 'mp_rooms', code);

@@ -87,6 +87,7 @@ import {
   createMatchRoom,
   deliverLineupPunishStrike,
   deliverMultiplayerPunishStrike,
+  fastCompleteMultiplayerPunishment,
   fetchHeadToHeadSummary,
   ensureAccountUsernameClaimed,
   getMultiplayerSessionUid,
@@ -818,6 +819,7 @@ export default function App() {
   const mpRecordedLossStatRoomRef = useRef<string | null>(null);
   const mpRecordedH2hRoomRef = useRef<string | null>(null);
   const mpRecordedPunishSyncRef = useRef<string | null>(null);
+  const mpSyncedLineupSheetRoomRef = useRef<string | null>(null);
   const mpQuestionAnchorRef = useRef<{ sig: string; startedAtMs: number } | null>(null);
   const mpPunishAnchorRef = useRef<{
     roomCode: string;
@@ -884,11 +886,19 @@ export default function App() {
     return () => clearInterval(id);
   }, [isArenaQuestionActive]);
 
-  const MP_PUNISH_IDLE_TIMEOUT_MS = 20_000;
+  const MP_NORMAL_PUNISH_IDLE_TIMEOUT_MS = 20_000;
+  const MP_ULTIMATE_PUNISH_IDLE_TIMEOUT_MS = 60_000;
+  const MP_PUNISH_IDLE_TIMEOUT_MS = mpRoom?.settlement?.isUltimateDefeat
+    ? MP_ULTIMATE_PUNISH_IDLE_TIMEOUT_MS
+    : MP_NORMAL_PUNISH_IDLE_TIMEOUT_MS;
   if (!mpRoom || mpRoom.phase !== 'PUNISHMENT') {
     mpPunishAnchorRef.current = null;
   } else {
     const curPunishTarget = mpRoom.settlement.targetPunishHits || GAME_CONFIG.MAX_PUNISH_HITS;
+    const isPunishWinner = mpRoom.winnerUid === mpSessionUid;
+    const punishTakeoverThresholdMs = isPunishWinner
+      ? MP_PUNISH_IDLE_TIMEOUT_MS
+      : MP_PUNISH_IDLE_TIMEOUT_MS + 1500;
     if (!mpPunishAnchorRef.current || mpPunishAnchorRef.current.roomCode !== mpRoom.code) {
       mpPunishAnchorRef.current = {
         roomCode: mpRoom.code,
@@ -905,16 +915,23 @@ export default function App() {
     if (
       !mpPunishAnchorRef.current.autoTakeover &&
       mpRoom.punishHits < curPunishTarget &&
-      nowMs - mpPunishAnchorRef.current.activityAtMs >= MP_PUNISH_IDLE_TIMEOUT_MS
+      nowMs - mpPunishAnchorRef.current.activityAtMs >= punishTakeoverThresholdMs
     ) {
       mpPunishAnchorRef.current.autoTakeover = true;
     }
   }
+  const mpPunishAutoTakeover = Boolean(
+    mpRoom?.phase === 'PUNISHMENT' && mpPunishAnchorRef.current?.autoTakeover,
+  );
 
-  const MP_LINEUP_IDLE_TIMEOUT_MS = 25_000;
+  const MP_LINEUP_IDLE_TIMEOUT_MS = 60_000;
   if (!mpRoom || mpRoom.phase !== 'LINEUP_PUNISH') {
     mpLineupAnchorRef.current = null;
   } else {
+    const isLineupWinner = mpRoom.winnerUid === mpSessionUid;
+    const lineupTakeoverThresholdMs = isLineupWinner
+      ? MP_LINEUP_IDLE_TIMEOUT_MS
+      : MP_LINEUP_IDLE_TIMEOUT_MS + 1500;
     if (!mpLineupAnchorRef.current || mpLineupAnchorRef.current.roomCode !== mpRoom.code) {
       mpLineupAnchorRef.current = {
         roomCode: mpRoom.code,
@@ -930,7 +947,7 @@ export default function App() {
     }
     if (
       !mpLineupAnchorRef.current.autoTakeover &&
-      nowMs - mpLineupAnchorRef.current.activityAtMs >= MP_LINEUP_IDLE_TIMEOUT_MS
+      nowMs - mpLineupAnchorRef.current.activityAtMs >= lineupTakeoverThresholdMs
     ) {
       mpLineupAnchorRef.current.autoTakeover = true;
     }
@@ -1905,6 +1922,64 @@ export default function App() {
     mpSessionUid,
   ]);
 
+  // Dedicated PUNISHMENT idle-timeout fast-completion + auto-advance so punishment never stalls
+  useEffect(() => {
+    if (!mpRoom || mpRoom.phase !== 'PUNISHMENT' || !mpPunishAutoTakeover) return;
+    const isParticipant = mpRoom.hostUid === mpSessionUid || mpRoom.guestUid === mpSessionUid;
+    if (!isParticipant) return;
+
+    const code = mpRoom.code;
+    const targetHits = mpRoom.settlement.targetPunishHits || GAME_CONFIG.MAX_PUNISH_HITS;
+    const isWinner = mpRoom.winnerUid === mpSessionUid;
+    const winnerName =
+      (mpRoom.winnerUid === mpRoom.hostUid ? mpRoom.host.name : mpRoom.guest.name) || '勝方';
+
+    if (mpRoom.punishHits < targetHits) {
+      const presets = [
+        `「啪～」${winnerName}親手落下一記羞恥輕拍，這下得記住教訓囉！`,
+        `「啪～」隔著內褲拍得紅撲撲的，下次對決可別再失誤啦♪`,
+        `「這題算錯實在太可惜了呢～再補上這掌讓你徹底長記性！」`,
+        `「操作逾時，系統已快速完成剩餘打屁股懲罰！」`,
+      ];
+      const runFastComplete = () => {
+        void fastCompleteMultiplayerPunishment(code, presets).catch(() => {});
+      };
+      const delay = isWinner ? 0 : 1200;
+      const t = window.setTimeout(runFastComplete, delay);
+      const retryId = window.setInterval(runFastComplete, 1800);
+      return () => {
+        window.clearTimeout(t);
+        window.clearInterval(retryId);
+      };
+    }
+
+    const shouldLineup = Boolean(mpRoom.loserAllDefeated || (!isWinner && allProtagonistsDefeated));
+    const advanceOut = () => {
+      void completeMultiplayerPunishment(code, shouldLineup).catch(() => {});
+    };
+    const finishDelay = isWinner ? 1100 : 2100;
+    const t = window.setTimeout(advanceOut, finishDelay);
+    const retryId = window.setInterval(advanceOut, 2200);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(retryId);
+    };
+  }, [
+    mpRoom?.code,
+    mpRoom?.phase,
+    mpRoom?.punishHits,
+    mpRoom?.loserAllDefeated,
+    mpRoom?.winnerUid,
+    mpRoom?.hostUid,
+    mpRoom?.guestUid,
+    mpRoom?.host.name,
+    mpRoom?.guest.name,
+    mpRoom?.settlement.targetPunishHits,
+    mpPunishAutoTakeover,
+    mpSessionUid,
+    allProtagonistsDefeated,
+  ]);
+
   // Multiplayer own timer expiration & fallback round resolution (clock-skew safe + retryable)
   useEffect(() => {
     if (!mpRoom || mpRoom.phase !== 'QUESTION') return;
@@ -2471,6 +2546,7 @@ export default function App() {
           mpRecordedLossStatRoomRef.current = null;
           mpRecordedH2hRoomRef.current = null;
           mpRecordedPunishSyncRef.current = null;
+          mpSyncedLineupSheetRoomRef.current = null;
           mpQuestionAnchorRef.current = null;
           mpWrongReviewsRef.current = [];
           setMpWrongReviews([]);
@@ -2616,7 +2692,7 @@ export default function App() {
           : null;
 
       const punishAnchor = mpPunishAnchorRef.current;
-      const punishAutoTakeover = Boolean(punishAnchor?.autoTakeover);
+      const punishAutoTakeover = mpPunishAutoTakeover;
       const punishRemainSec = punishAnchor
         ? Math.max(
             0,
@@ -2624,7 +2700,7 @@ export default function App() {
               (MP_PUNISH_IDLE_TIMEOUT_MS - Math.max(0, nowMs - punishAnchor.activityAtMs)) / 1000,
             ),
           )
-        : 20;
+        : Math.round(MP_PUNISH_IDLE_TIMEOUT_MS / 1000);
       const mpPunishPresets = [
         `「啪～」${winnerSlot.name}親手落下一記羞恥輕拍，這下得記住教訓囉！`,
         `「啪～」隔著內褲拍得紅撲撲的，下次對決可別再失誤啦♪`,
@@ -2667,8 +2743,7 @@ export default function App() {
             missedReview={missedReview}
             wrongReviews={!isWinner ? mpWrongReviews : []}
             allProtagonistsDefeated={!isWinner && allProtagonistsDefeated}
-            autoStrikeEnabled={punishAutoTakeover}
-            autoStrikeDelayMs={isWinner ? 750 : 1200}
+            autoStrikeEnabled={false}
             canManualStrike={isWinner && !punishAutoTakeover}
             isMultiplayerMode={true}
             isMultiplayerWinnerView={isWinner}
@@ -2722,7 +2797,7 @@ export default function App() {
               (MP_LINEUP_IDLE_TIMEOUT_MS - Math.max(0, nowMs - lineupAnchor.activityAtMs)) / 1000,
             ),
           )
-        : 25;
+        : 60;
 
       return (
         <div className="min-h-screen bg-[#0B1221]">
@@ -2780,7 +2855,11 @@ export default function App() {
                   fromProtagonistId: winnerRole.id,
                   message: safeMsg,
                 });
-                if (isWinner || isAutoTakeover) {
+                if (
+                  (isWinner || isAutoTakeover) &&
+                  mpSyncedLineupSheetRoomRef.current !== mpRoom.code
+                ) {
+                  mpSyncedLineupSheetRoomRef.current = mpRoom.code;
                   const sheetEntry: SheetLineupLogEntry = {
                     id: entryId,
                     recordedAt: new Date(nowTime).toLocaleString('zh-TW', { hour12: false }),
@@ -2829,6 +2908,7 @@ export default function App() {
         mpRecordedLossStatRoomRef.current = null;
         mpRecordedH2hRoomRef.current = null;
         mpRecordedPunishSyncRef.current = null;
+        mpSyncedLineupSheetRoomRef.current = null;
         mpQuestionAnchorRef.current = null;
         mpWrongReviewsRef.current = [];
         setMpWrongReviews([]);
